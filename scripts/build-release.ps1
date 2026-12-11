@@ -33,16 +33,19 @@ if ((git -C $source rev-parse HEAD) -ne $pin.commit) {
 git -C $source apply --check (Join-Path $root "ports/$($pin.tag).patch")
 git -C $source apply (Join-Path $root "ports/$($pin.tag).patch")
 
+# Configure in a short target path. OpenSSL's vendored build can exceed
+# Win32's legacy path limit inside deeply nested checkout directories.
+$targetDir = Join-Path ([IO.Path]::GetTempPath()) "zf-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 Push-Location $source
 try {
-    cargo build --locked --release --target $target
-    cargo test --locked --release --target $target --lib patcher_
-    cargo test --locked --release --target $target --lib the_speed_chip_cycles_and_the_menu_offers_every_speed
-    cargo test --locked --release --target $target --lib a_chat_keeps_its_own_voice_speed
-    cargo test --locked --release --target $target --test update_flags
+    cargo build --locked --release --target $target --target-dir $targetDir
+    cargo test --locked --release --target $target --target-dir $targetDir --lib patcher_
+    cargo test --locked --release --target $target --target-dir $targetDir --lib the_speed_chip_cycles_and_the_menu_offers_every_speed
+    cargo test --locked --release --target $target --target-dir $targetDir --lib a_chat_keeps_its_own_voice_speed
+    cargo test --locked --release --target $target --target-dir $targetDir --test update_flags
 } finally {
     Pop-Location
 }
 
-$enhanced = Join-Path $source "target/$target/release/zapfast.exe"
+$enhanced = Join-Path $targetDir "$target/release/zapfast.exe"
 & (Join-Path $PSScriptRoot 'package-release.ps1') -OfficialExe $official -EnhancedExe $enhanced
