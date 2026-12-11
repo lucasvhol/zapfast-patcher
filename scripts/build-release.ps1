@@ -30,8 +30,20 @@ git -c core.autocrlf=false clone --config core.autocrlf=false --depth 1 --branch
 if ((git -C $source rev-parse HEAD) -ne $pin.commit) {
     throw 'Upstream source tag does not resolve to the pinned commit.'
 }
-git -C $source apply --check (Join-Path $root "ports/$($pin.tag).patch")
-git -C $source apply (Join-Path $root "ports/$($pin.tag).patch")
+$series = Join-Path $root "ports/$($pin.tag)"
+$patches = @(Get-ChildItem -LiteralPath $series -Filter '*.patch' -File | Sort-Object Name)
+if ($patches.Count -eq 0) {
+    throw "No source patches found in $series."
+}
+for ($i = 0; $i -lt $patches.Count; $i++) {
+    $patch = $patches[$i]
+    $expectedPrefix = '{0:D2}-' -f ($i + 1)
+    if (!$patch.Name.StartsWith($expectedPrefix, [StringComparison]::Ordinal)) {
+        throw "Expected a $expectedPrefix patch, found $($patch.Name)."
+    }
+    git -C $source apply --check $patch.FullName
+    git -C $source apply $patch.FullName
+}
 
 # Configure in a short target path. OpenSSL's vendored build can exceed
 # Win32's legacy path limit inside deeply nested checkout directories.
