@@ -1,0 +1,751 @@
+diff --git a/assets/i18n/pt-BR.po b/assets/i18n/pt-BR.po
+index 67238a6..e42343a 100644
+--- a/assets/i18n/pt-BR.po
++++ b/assets/i18n/pt-BR.po
+@@ -4123,3 +4123,39 @@ msgstr "Enter envia"
+ 
+ #~ msgid "Next pinned message"
+ #~ msgstr "Próxima mensagem fixada"
++
++msgid "Message text size"
++msgstr "Tamanho do texto das mensagens"
++
++msgid "Changes the size of text inside message bubbles."
++msgstr "Altera o tamanho do texto dentro dos balões de mensagem."
++
++msgid "Bubble corner radius"
++msgstr "Raio dos cantos dos balões"
++
++msgid "Adjusts WhatsApp-style bubbles. A value of 10 restores the default."
++msgstr "Ajusta os balões no estilo WhatsApp. O valor 10 restaura o padrão."
++
++msgid "Monospace messages"
++msgstr "Mensagens com fonte monoespaçada"
++
++msgid "Hide call buttons"
++msgstr "Ocultar botões de chamada"
++
++msgid "Move call shortcuts into the chat header menu."
++msgstr "Move os atalhos de chamada para o menu no cabeçalho da conversa."
++
++msgid "Quick replies"
++msgstr "Respostas rápidas"
++
++msgid "Type a /shortcut and press Space to expand it, or Send to use it as the whole message."
++msgstr "Digite um /atalho e pressione Espaço para expandi-lo, ou Enviar para usá-lo como mensagem completa."
++
++msgid "Shortcut"
++msgstr "Atalho"
++
++msgid "Reply text"
++msgstr "Texto da resposta"
++
++msgid "Add quick reply"
++msgstr "Adicionar resposta rápida"
+diff --git a/src/app.rs b/src/app.rs
+index 7c819a8..ad76b5e 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -27792,7 +27792,7 @@ mod tests {
+         }
+ 
+         app.apply(Action::SetVoiceSpeed(4.0), &ctx);
+-        assert_eq!(app.settings.voice_speed, crate::audio::SPEEDS[4]);
++        assert_eq!(app.settings.voice_speed, 2.5);
+     }
+ 
+     #[test]
+diff --git a/src/audio.rs b/src/audio.rs
+index aadcfa6..7000c3b 100644
+--- a/src/audio.rs
++++ b/src/audio.rs
+@@ -61,7 +61,7 @@ impl Status {
+ }
+ 
+ /// Playback speeds, in ascending order, matching the phone.
+-pub const SPEEDS: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
++pub const SPEEDS: [f32; 6] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
+ 
+ /// Speeds the speed chip cycles through, as on the phone. The others are
+ /// chosen from the message menu.
+@@ -1392,6 +1392,7 @@ mod tests {
+         assert_eq!(speed_label(SPEEDS[2]), "1.5x");
+         assert_eq!(speed_label(SPEEDS[3]), "1.75x");
+         assert_eq!(speed_label(SPEEDS[4]), "2x");
++        assert_eq!(speed_label(SPEEDS[5]), "2.5x");
+     }
+ 
+     #[test]
+@@ -1410,7 +1411,7 @@ mod tests {
+         assert_eq!(supported_speed(1.4), 1.5);
+         assert_eq!(supported_speed(1.8), 1.75);
+         assert_eq!(supported_speed(0.5), 1.0);
+-        assert_eq!(supported_speed(4.0), 2.0);
++        assert_eq!(supported_speed(4.0), 2.5);
+         assert_eq!(supported_speed(f32::INFINITY), 1.0);
+         for speed in SPEEDS {
+             assert_eq!(supported_speed(speed), speed);
+diff --git a/src/markup.rs b/src/markup.rs
+index 4bf0ed8..d61043e 100644
+--- a/src/markup.rs
++++ b/src/markup.rs
+@@ -78,7 +78,18 @@ pub fn layout(
+     style: &Style,
+     max_width: f32,
+ ) -> Text {
+-    let prepared = prepared(ui, text, mentions, style);
++    layout_with_font(ui, text, mentions, style, max_width, false)
++}
++
++pub fn layout_with_font(
++    ui: &egui::Ui,
++    text: &str,
++    mentions: &[Mention],
++    style: &Style,
++    max_width: f32,
++    monospace: bool,
++) -> Text {
++    let prepared = prepared(ui, text, mentions, style, monospace);
+     let mut job = prepared.job.clone();
+     job.wrap.max_width = max_width;
+     // egui keeps the galley for a job it laid out last frame, and lays it out
+@@ -133,7 +144,13 @@ pub fn fonts_changed(ctx: &egui::Context) {
+ }
+ 
+ /// What a parse depends on: everything but the width it is wrapped to.
+-fn cache_key(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> u64 {
++fn cache_key(
++    ui: &egui::Ui,
++    text: &str,
++    mentions: &[Mention],
++    style: &Style,
++    monospace: bool,
++) -> u64 {
+     use std::hash::{Hash, Hasher};
+     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+     text.hash(&mut hasher);
+@@ -143,6 +160,7 @@ fn cache_key(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) ->
+     }
+     mentions.len().hash(&mut hasher);
+     style.size.to_bits().hash(&mut hasher);
++    monospace.hash(&mut hasher);
+     for color in [style.color, style.secondary, style.link, style.mention] {
+         color.to_array().hash(&mut hasher);
+     }
+@@ -150,8 +168,14 @@ fn cache_key(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) ->
+     hasher.finish()
+ }
+ 
+-fn prepared(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Arc<Prepared> {
+-    let key = cache_key(ui, text, mentions, style);
++fn prepared(
++    ui: &egui::Ui,
++    text: &str,
++    mentions: &[Mention],
++    style: &Style,
++    monospace: bool,
++) -> Arc<Prepared> {
++    let key = cache_key(ui, text, mentions, style, monospace);
+     let frame = ui.ctx().cumulative_frame_nr();
+     let cache = cache(ui.ctx());
+     if let Some((prepared, used)) = cache
+@@ -163,7 +187,7 @@ fn prepared(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> A
+         *used = frame;
+         return Arc::clone(prepared);
+     }
+-    let prepared = Arc::new(prepare(ui, text, mentions, style));
++    let prepared = Arc::new(prepare(ui, text, mentions, style, monospace));
+     let mut cache = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+     if cache.entries.len() >= CACHE_ENTRIES {
+         cache
+@@ -174,7 +198,13 @@ fn prepared(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> A
+     prepared
+ }
+ 
+-fn prepare(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Prepared {
++fn prepare(
++    ui: &egui::Ui,
++    text: &str,
++    mentions: &[Mention],
++    style: &Style,
++    monospace: bool,
++) -> Prepared {
+     let big = emoji::only_emoji(text).is_some_and(|count| count <= 3);
+     let size = if big { style.size * 2.4 } else { style.size };
+     let mut job = LayoutJob::default();
+@@ -182,7 +212,7 @@ fn prepare(ui: &egui::Ui, text: &str, mentions: &[Mention], style: &Style) -> Pr
+     let mut links = Vec::new();
+     let mut characters = 0;
+     for span in parse(text, mentions) {
+-        let font_id = if span.mono {
++        let font_id = if span.mono || monospace {
+             FontId::monospace(size * 0.95)
+         } else if span.bold || span.mention {
+             theme::bold(size)
+@@ -2050,7 +2080,7 @@ mod monospace_tests {
+         let fresh = {
+             let mut fresh = None;
+             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+-                let prepared = prepare(ui, text, &mentions, &style());
++                let prepared = prepare(ui, text, &mentions, &style(), false);
+                 fresh = Some((prepared.job.text, prepared.links, prepared.placements));
+             });
+             output.textures_delta.clear();
+diff --git a/src/settings.rs b/src/settings.rs
+index 2e9b706..fd55585 100644
+--- a/src/settings.rs
++++ b/src/settings.rs
+@@ -415,6 +415,12 @@ pub enum NotificationSound {
+     Custom(std::path::PathBuf),
+ }
+ 
++#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
++pub struct QuickReply {
++    pub shortcut: String,
++    pub text: String,
++}
++
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+ #[serde(default)]
+ pub struct Settings {
+@@ -429,6 +435,17 @@ pub struct Settings {
+     pub(crate) messages_theme: bool,
+     /// The interface's typeface.
+     pub font: FontChoice,
++    /// Text scale inside message bubbles.
++    pub message_font_scale: f32,
++    /// Draw message text in a fixed-width font.
++    pub monospace_messages: bool,
++    /// Local composer templates. An empty list leaves shortcuts disabled.
++    #[serde(skip_serializing_if = "Vec::is_empty")]
++    pub quick_replies: Vec<QuickReply>,
++    /// Radius override for WhatsApp-style bubbles, in points.
++    pub message_corner_radius: Option<u8>,
++    /// Hide shortcuts for starting a call in the chat header.
++    pub hide_chat_call_buttons: bool,
+     /// Windows and Linux: draw ZapFast's own title bar and window buttons
+     /// instead of the desktop's. Off by default: on some Intel graphics
+     /// drivers a frameless window shows a black band at the top and its
+@@ -568,6 +585,11 @@ impl Default for Settings {
+             theme: ThemeChoice::System,
+             messages_theme: false,
+             font: FontChoice::System,
++            message_font_scale: 1.0,
++            monospace_messages: false,
++            quick_replies: Vec::new(),
++            message_corner_radius: None,
++            hide_chat_call_buttons: false,
+             custom_titlebar: false,
+             interface_language: None,
+             custom_theme: None,
+@@ -635,6 +657,18 @@ pub const BUILT_IN_GIPHY_KEY: Option<&str> = match option_env!("ZAPFAST_GIPHY_KE
+ };
+ 
+ impl Settings {
++    pub(crate) fn quick_reply(&self, shortcut: &str) -> Option<&str> {
++        let name = shortcut.strip_prefix('/')?;
++        if name.is_empty() || name.contains(char::is_whitespace) {
++            return None;
++        }
++        self.quick_replies.iter().find_map(|reply| {
++            let text = reply.text.trim();
++            (shortcut.eq_ignore_ascii_case(reply.shortcut.trim()) && !text.is_empty())
++                .then_some(text)
++        })
++    }
++
+     pub fn wallpaper_color_for(&self, dark: bool) -> WallpaperColor {
+         if dark {
+             self.dark_wallpaper_color
+@@ -1543,3 +1577,68 @@ mod giphy_tests {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod patcher_tests {
++    use super::*;
++
++    #[test]
++    fn patcher_reads_existing_settings_and_round_trips_optional_fields() {
++        let baseline = serde_json::json!({
++            "version": SETTINGS_VERSION,
++            "check_for_updates": true,
++            "enter_sends": false,
++            "app_lock_hash": "existing-verifier",
++            "last_chat": "existing-chat",
++            "voice_speed": 1.75
++        });
++        let mut settings: Settings = serde_json::from_value(baseline.clone()).unwrap();
++        assert_eq!(settings.message_font_scale, 1.0);
++        assert!(settings.message_corner_radius.is_none());
++        assert!(!settings.monospace_messages);
++        assert!(!settings.hide_chat_call_buttons);
++        assert!(settings.quick_replies.is_empty());
++
++        settings.message_font_scale = 1.25;
++        settings.message_corner_radius = Some(18);
++        settings.monospace_messages = true;
++        settings.hide_chat_call_buttons = true;
++        settings.quick_replies.push(QuickReply {
++            shortcut: "/hello".into(),
++            text: "Hello there".into(),
++        });
++        let file = settings.to_file().unwrap();
++        for (key, value) in baseline.as_object().unwrap() {
++            assert_eq!(&file[key], value);
++        }
++        assert_eq!(serde_json::from_value::<Settings>(file).unwrap(), settings);
++    }
++
++    #[test]
++    fn patcher_expands_only_complete_configured_shortcuts() {
++        let settings = Settings {
++            quick_replies: vec![
++                QuickReply {
++                    shortcut: "/hello".into(),
++                    text: "Hello there".into(),
++                },
++                QuickReply {
++                    shortcut: "/empty".into(),
++                    text: " ".into(),
++                },
++            ],
++            ..Settings::default()
++        };
++        assert_eq!(settings.quick_reply("/HELLO"), Some("Hello there"));
++        for text in [
++            "hello",
++            "before /hello",
++            "/hello /hello",
++            "/empty",
++            "/",
++            "/unknown",
++        ] {
++            assert_eq!(settings.quick_reply(text), None);
++        }
++    }
++}
+diff --git a/src/ui/conversation.rs b/src/ui/conversation.rs
+index 0540748..73e409e 100644
+--- a/src/ui/conversation.rs
++++ b/src/ui/conversation.rs
+@@ -469,7 +469,9 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
+                 // More and Search, and Back in a narrow window, and the call
+                 // buttons in a person's or a group's chat, each on its own
+                 // glass with room around it on a vibrant window.
+-                let call_buttons = if callable(chat, app.me.as_deref())
++                let show_call_menu = app.settings.hide_chat_call_buttons && !call_here;
++                let call_buttons = if !show_call_menu
++                    && callable(chat, app.me.as_deref())
+                     && (call_here || !app.blocklist.contains(&chat.id))
+                 {
+                     if call_here { 1.0 } else { 2.0 }
+@@ -705,22 +707,24 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
+                                         Action::OpenChatSearch
+                                     });
+                                 }
+-                                if callable(chat, app.me.as_deref()) {
+-                                    if super::menu::item(
+-                                        ui,
+-                                        Some(Icon::Phone),
+-                                        voice_call_label.as_ref(),
+-                                    ) {
+-                                        app.actions.push(Action::StartCall(chat.id.clone()));
+-                                    }
+-                                    if super::menu::item(
+-                                        ui,
+-                                        Some(Icon::Video),
+-                                        video_call_label.as_ref(),
+-                                    ) {
+-                                        app.actions.push(Action::StartVideoCall(chat.id.clone()));
+-                                    }
++                            }
++                            if (folded || show_call_menu) && callable(chat, app.me.as_deref()) {
++                                if super::menu::item(
++                                    ui,
++                                    Some(Icon::Phone),
++                                    voice_call_label.as_ref(),
++                                ) {
++                                    app.actions.push(Action::StartCall(chat.id.clone()));
++                                }
++                                if super::menu::item(
++                                    ui,
++                                    Some(Icon::Video),
++                                    video_call_label.as_ref(),
++                                ) {
++                                    app.actions.push(Action::StartVideoCall(chat.id.clone()));
+                                 }
++                            }
++                            if folded {
+                                 if let Some(ref comm) = community
+                                     && super::menu::item(
+                                         ui,
+@@ -1712,14 +1716,14 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
+             let id = composer_id();
+             let has_focus = ui.memory(|memory| memory.has_focus(id));
+             let enter_sends = app.settings.enter_sends;
+-            let (typed_colon, typed_at) = ui.input(|input| {
++            let (typed_colon, typed_at, typed_space) = ui.input(|input| {
+                 let typed = |needle: &str| {
+                     input
+                         .events
+                         .iter()
+                         .any(|event| matches!(event, egui::Event::Text(text) if text == needle))
+                 };
+-                (has_focus && typed(":"), has_focus && typed("@"))
++                (has_focus && typed(":"), has_focus && typed("@"), has_focus && typed(" "))
+             });
+             if app.recording.is_some() {
+                 widgets::raised(ui, &palette, composer_pill(&palette), |ui| {
+@@ -1956,6 +1960,27 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
+                                     output.cursor_range = Some(range);
+                                     egui::TextEdit::store_state(ui.ctx(), id, output.state.clone());
+                                 }
++                                if typed_space
++                                    && output.response.response.changed()
++                                    && app.editing.is_none()
++                                    && app.pending.is_empty()
++                                    && output.cursor_range.is_some_and(|range| {
++                                        range.is_empty() && range.primary.index.0 == app.composer.chars().count()
++                                    })
++                                    && let Some(prefix) = app.composer.strip_suffix(' ')
++                                {
++                                    let shortcut = prefix.rsplit(char::is_whitespace).next().unwrap_or_default();
++                                    if let Some(reply) = app.settings.quick_reply(shortcut) {
++                                        let before = &prefix[..prefix.len() - shortcut.len()];
++                                        app.composer = format!("{before}{reply} ");
++                                        let caret = egui::text::CCursor::new(app.composer.chars().count());
++                                        let range = egui::text::CCursorRange::one(caret);
++                                        output.state.cursor.set_char_range(Some(range));
++                                        output.cursor_range = Some(range);
++                                        egui::TextEdit::store_state(ui.ctx(), id, output.state.clone());
++                                        ui.ctx().request_discard("quick reply expanded");
++                                    }
++                                }
+                                 for (start, length, cluster) in &clusters {
+                                     let Some(bounds) = crate::bidi::char_bounds(
+                                         &output.galley,
+@@ -2205,6 +2230,11 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
+             {
+                 let text = std::mem::take(&mut app.composer);
+                 if app.pending.is_empty() {
++                    let text = if app.editing.is_none() {
++                        app.settings.quick_reply(text.trim()).map_or(text, str::to_owned)
++                    } else {
++                        text
++                    };
+                     app.actions.push(Action::SendText {
+                         chat: chat.id.clone(),
+                         text,
+@@ -2797,6 +2827,9 @@ struct View<'a> {
+     player: &'a crate::audio::Player,
+     /// The speed this chat's voice messages play at.
+     voice_speed: f32,
++    message_font_scale: f32,
++    monospace_messages: bool,
++    message_corner_radius: Option<u8>,
+     video: &'a crate::video::Player,
+     copy_rows: Option<&'a std::sync::Mutex<Vec<crate::transcript::Row>>>,
+     /// How far this chat's downloading attachments have got, by message.
+@@ -3285,6 +3318,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
+             .map(|(_, message)| message.as_str()),
+         player: &app.player,
+         voice_speed: app.voice_speed_in(Some(&chat.id)),
++        message_font_scale: app.settings.message_font_scale.clamp(0.8, 1.5),
++        monospace_messages: app.settings.monospace_messages,
++        message_corner_radius: app.settings.message_corner_radius,
+         video: &app.video,
+         // Whole-message exports are already formatted. Do not let the
+         // text-selection annotator reinterpret them as drawn body text.
+@@ -6113,7 +6149,7 @@ fn bubble_frame(
+     if fill != Color32::TRANSPARENT && ui.is_rect_visible(inner.response.rect) {
+         ui.painter().set(
+             backdrop,
+-            widgets::bubble_shape(
++            widgets::bubble_shape_with_radius(
+                 &palette,
+                 inner.response.rect,
+                 fill,
+@@ -6121,6 +6157,7 @@ fn bubble_frame(
+                 ui.ctx().pixels_per_point(),
+                 // The transcript's viewport: own balloons shade down it.
+                 ui.clip_rect().y_range(),
++                view.message_corner_radius,
+             ),
+         );
+     }
+@@ -6521,13 +6558,20 @@ fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f3
+         _ => return None,
+     };
+     let style = markup::Style {
+-        size: BODY_SIZE,
++        size: BODY_SIZE * view.message_font_scale,
+         color: palette.text,
+         secondary: palette.secondary,
+         link: palette.link,
+         mention: palette.accent,
+     };
+-    let laid = markup::layout(ui, text, &mentions_of(view, message), &style, cap);
++    let laid = markup::layout_with_font(
++        ui,
++        text,
++        &mentions_of(view, message),
++        &style,
++        cap,
++        view.monospace_messages,
++    );
+     let widest = laid
+         .galley
+         .rows
+@@ -7703,6 +7747,9 @@ pub(crate) fn list_menu(
+         animate: false,
+         player: &app.player,
+         voice_speed: app.voice_speed_in(Some(&chat.id)),
++        message_font_scale: app.settings.message_font_scale.clamp(0.8, 1.5),
++        monospace_messages: app.settings.monospace_messages,
++        message_corner_radius: app.settings.message_corner_radius,
+         video: &app.video,
+         account_receipts_off: app.account_receipts_off,
+         copy_rows: Some(app.copy_rows.as_ref()),
+@@ -10319,13 +10366,14 @@ fn rich_body(
+     let palette = view.palette;
+     let mentions = mentions_of(view, message);
+     let style = markup::Style {
+-        size: BODY_SIZE,
++        size: BODY_SIZE * view.message_font_scale,
+         color: palette.text,
+         secondary: palette.secondary,
+         link: palette.link,
+         mention: palette.accent,
+     };
+-    let laid = markup::layout(ui, text, &mentions, &style, width);
++    let laid =
++        markup::layout_with_font(ui, text, &mentions, &style, width, view.monospace_messages);
+     let rtl = crate::bidi::message_rtl(text);
+     let last_row = laid.galley.rows.last().map_or(0.0, |row| row.row.size.x);
+     // Right-aligned text ends at the block's edge. Like official WhatsApp,
+@@ -14272,6 +14320,9 @@ END:VCARD"
+             animate: false,
+             player: &app.player,
+             voice_speed: app.settings.voice_speed,
++            message_font_scale: 1.0,
++            monospace_messages: false,
++            message_corner_radius: None,
+             video: &app.video,
+             account_receipts_off: false,
+             copy_rows: Some(app.copy_rows.as_ref()),
+diff --git a/src/ui/settings.rs b/src/ui/settings.rs
+index f303354..351ed27 100644
+--- a/src/ui/settings.rs
++++ b/src/ui/settings.rs
+@@ -448,6 +448,71 @@ fn sections(app: &App) -> Vec<Section> {
+             }
+         },
+     );
++    appearance.row(
++        translated(locale, "Message text size"),
++        translated(locale, "Changes the size of text inside message bubbles."),
++        |ui, app| {
++            let mut percent = (app.settings.message_font_scale * 100.0).round();
++            let label = crate::i18n::gettext(app.locale, "Message text size");
++            if ui
++                .add(
++                    egui::Slider::new(&mut percent, 80.0..=150.0)
++                        .step_by(5.0)
++                        .suffix("%"),
++                )
++                .on_hover_text(label.as_ref())
++                .changed()
++            {
++                app.settings.message_font_scale = percent / 100.0;
++                for conversation in app.conversations.values_mut() {
++                    conversation.rows.clear();
++                }
++                app.actions.push(Action::SettingsChanged);
++            }
++        },
++    );
++    appearance.row(
++        translated(locale, "Bubble corner radius"),
++        translated(
++            locale,
++            "Adjusts WhatsApp-style bubbles. A value of 10 restores the default.",
++        ),
++        |ui, app| {
++            let mut radius = app
++                .settings
++                .message_corner_radius
++                .unwrap_or(widgets::BUBBLE_RADIUS);
++            let label = crate::i18n::gettext(app.locale, "Bubble corner radius");
++            if ui
++                .add(egui::Slider::new(&mut radius, 2..=24).suffix(" pt"))
++                .on_hover_text(label.as_ref())
++                .changed()
++            {
++                app.settings.message_corner_radius =
++                    (radius != widgets::BUBBLE_RADIUS).then_some(radius);
++                app.actions.push(Action::SettingsChanged);
++            }
++        },
++    );
++    appearance.row(translated(locale, "Monospace messages"), "", |ui, app| {
++        let response = widgets::switch(ui, &mut app.settings.monospace_messages);
++        theme::reveal_focus(&response);
++        let label = crate::i18n::gettext(app.locale, "Monospace messages");
++        response.widget_info(|| {
++            egui::WidgetInfo::selected(
++                egui::Role::CheckBox,
++                ui.is_enabled(),
++                app.settings.monospace_messages,
++                label.as_ref(),
++            )
++        });
++        if response.changed() {
++            for conversation in app.conversations.values_mut() {
++                conversation.rows.clear();
++            }
++            app.actions.push(Action::SettingsChanged);
++        }
++    });
+     appearance.row(translated(locale, "Language"), "", language_picker);
+     // macOS keeps its own traffic lights over ZapFast's headers.
+     if cfg!(any(windows, target_os = "linux")) {
+@@ -462,6 +527,11 @@ fn sections(app: &App) -> Vec<Section> {
+     }
+ 
+     let mut chats = Section::new(translated(locale, "Chats"));
++    chats.toggle(
++        translated(locale, "Hide call buttons"),
++        translated(locale, "Move call shortcuts into the chat header menu."),
++        |settings| &mut settings.hide_chat_call_buttons,
++    );
+     chats.toggle(
+         translated(locale, "Enter sends"),
+         keyed(translated(locale, "When off, Ctrl+Enter sends.")),
+@@ -550,6 +620,8 @@ fn sections(app: &App) -> Vec<Section> {
+         },
+     );
+ 
++    chats.block(vec![translated(locale, "Quick replies")], quick_replies);
++
+     let mut notifications = Section::new(translated(locale, "Notifications"));
+     notifications.account_toggle(
+         translated(locale, "Desktop notifications"),
+@@ -954,6 +1026,68 @@ fn sections(app: &App) -> Vec<Section> {
+ 
+ /// The app lock: a password, how long ZapFast may go unused, and the form
+ /// that sets, changes, or removes the password.
++fn quick_replies(ui: &mut egui::Ui, app: &mut App) {
++    let locale = app.locale;
++    let palette = app.palette;
++    let label = crate::i18n::gettext(locale, "Quick replies");
++    theme::text(ui, label, theme::semibold(14.0), palette.text);
++    let description = crate::i18n::gettext(
++        locale,
++        "Type a /shortcut and press Space to expand it, or Send to use it as the whole message.",
++    );
++    theme::paragraph(ui, description, theme::regular(13.0), palette.secondary);
++    let replies = &mut app.settings.quick_replies;
++    let mut remove = None;
++    let mut changed = false;
++    for (index, reply) in replies.iter_mut().enumerate() {
++        ui.push_id(index, |ui| {
++            ui.horizontal(|ui| {
++                let shortcut_label = crate::i18n::gettext(locale, "Shortcut");
++                changed |= ui
++                    .add(
++                        egui::TextEdit::singleline(&mut reply.shortcut)
++                            .desired_width(120.0)
++                            .char_limit(48)
++                            .hint_text("/shortcut"),
++                    )
++                    .on_hover_text(shortcut_label)
++                    .changed();
++                if ui
++                    .small_button(crate::i18n::gettext(locale, "Remove"))
++                    .clicked()
++                {
++                    remove = Some(index);
++                }
++            });
++            let reply_label = crate::i18n::gettext(locale, "Reply text");
++            changed |= ui
++                .add(
++                    egui::TextEdit::multiline(&mut reply.text)
++                        .desired_width(ui.available_width())
++                        .desired_rows(2)
++                        .char_limit(4096)
++                        .hint_text(reply_label),
++                )
++                .changed();
++        });
++    }
++    if let Some(index) = remove {
++        replies.remove(index);
++        changed = true;
++    }
++    if replies.len() < 30
++        && ui
++            .button(crate::i18n::gettext(locale, "Add quick reply"))
++            .clicked()
++    {
++        replies.push(crate::settings::QuickReply::default());
++        changed = true;
++    }
++    if changed {
++        app.actions.push(Action::SettingsChanged);
++    }
++}
++
+ fn app_lock_rows(app: &App, privacy: &mut Section) {
+     use crate::app_lock::FormMode;
+     let locale = app.locale;
+diff --git a/src/ui/widgets.rs b/src/ui/widgets.rs
+index 87f72a8..ff8c0c7 100644
+--- a/src/ui/widgets.rs
++++ b/src/ui/widgets.rs
+@@ -1459,7 +1459,11 @@ const TAIL_HEIGHT: f32 = 11.0;
+ 
+ /// The corners of a message bubble: the one its tail leaves is square.
+ pub fn bubble_corners(tail: Option<Side>) -> CornerRadius {
+-    let mut corners = CornerRadius::same(BUBBLE_RADIUS);
++    bubble_corners_with_radius(tail, BUBBLE_RADIUS)
++}
++
++fn bubble_corners_with_radius(tail: Option<Side>, radius: u8) -> CornerRadius {
++    let mut corners = CornerRadius::same(radius);
+     match tail {
+         Some(Side::Left) => corners.nw = 0,
+         Some(Side::Right) => corners.ne = 0,
+@@ -1482,6 +1486,18 @@ pub fn bubble_shape(
+     tail: Option<Side>,
+     pixels_per_point: f32,
+     screen: egui::Rangef,
++) -> egui::Shape {
++    bubble_shape_with_radius(palette, rect, fill, tail, pixels_per_point, screen, None)
++}
++
++pub fn bubble_shape_with_radius(
++    palette: &Palette,
++    rect: Rect,
++    fill: Color32,
++    tail: Option<Side>,
++    pixels_per_point: f32,
++    screen: egui::Rangef,
++    corner_radius: Option<u8>,
+ ) -> egui::Shape {
+     if palette.bubbles == theme::BubbleStyle::Messages {
+         // Your own balloons run from the palette's colour at the top of the
+@@ -1500,7 +1516,10 @@ pub fn bubble_shape(
+         let outline = messages_balloon(rect, tail, MESSAGES_SCALE);
+         return egui::Shape::mesh(fill_outline(&outline, color, 1.0 / pixels_per_point));
+     }
+-    let corners = bubble_corners(tail);
++    let corners = match corner_radius {
++        Some(radius) => bubble_corners_with_radius(tail, radius.clamp(2, 24)),
++        None => bubble_corners(tail),
++    };
+     let shadow = palette.bubble_shadow();
+     let mut shapes = vec![egui::Shape::Rect(shadow.as_shape(rect, corners))];
+     // The tail overlaps the bubble by a few points so no seam shows where
