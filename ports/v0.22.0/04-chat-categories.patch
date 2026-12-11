@@ -1,0 +1,648 @@
+diff --git a/src/app.rs b/src/app.rs
+index ccf2b13..81c555b 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1903,6 +1903,7 @@ impl App {
+         app.settings.voice_speed = app.player.set_speed(app.settings.voice_speed);
+         // The chip comes back with its account; a label is the window's.
+         app.label_filter = app.remembered_label();
++        app.normalize_chat_filter();
+         app
+     }
+ 
+@@ -2076,6 +2077,7 @@ impl App {
+         self.restore_composer();
+         // Labels belong to their account: show the one this account showed.
+         self.label_filter = self.remembered_label();
++        self.normalize_chat_filter();
+         // The Calls tab stays open on the other account's calls.
+         if self.page == Page::Calls {
+             self.backend.send(Command::LoadCallLog);
+@@ -3246,6 +3248,15 @@ impl App {
+     }
+ 
+     /// Keeps the chip or label the chat list shows for the next start.
++    fn normalize_chat_filter(&mut self) {
++        let effective = self.settings.layout.categories.effective(self.chat_filter);
++        if self.chat_filter != effective {
++            self.chat_filter = effective;
++            self.unread_kept.clear();
++            self.remember_list_filter();
++        }
++    }
++
+     fn remember_list_filter(&mut self) {
+         let key = crate::model::ListFilter::key(self.chat_filter, self.label_filter.as_deref());
+         if self.account().settings.list_filter != key {
+@@ -10060,7 +10071,7 @@ impl App {
+                     self.search.clear();
+                     self.search_hits.clear();
+                 }
+-                self.chat_filter = filter;
++                self.chat_filter = self.settings.layout.categories.effective(filter);
+                 self.label_filter = None;
+                 self.show_archived = false;
+                 self.unread_kept.clear();
+@@ -10619,7 +10630,10 @@ impl App {
+                 self.search_hits.clear();
+                 self.mark_settings_dirty();
+             }
+-            Action::SettingsChanged => self.mark_settings_dirty(),
++            Action::SettingsChanged => {
++                self.normalize_chat_filter();
++                self.mark_settings_dirty();
++            }
+             Action::SetAccountPrivacy { kind, choice } => {
+                 // The value lives on the phone: nothing is written without a
+                 // connection and a snapshot to write against.
+diff --git a/src/model.rs b/src/model.rs
+index 45c45ee..128c119 100644
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -158,7 +158,8 @@ impl CommunityInfo {
+ }
+ 
+ /// Chat-list filter chosen from the chips under the search field.
+-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
++#[serde(rename_all = "snake_case")]
+ pub enum ChatFilter {
+     #[default]
+     All,
+diff --git a/src/settings/layout.rs b/src/settings/layout.rs
+index a7613f1..48641bf 100644
+--- a/src/settings/layout.rs
++++ b/src/settings/layout.rs
+@@ -2,10 +2,13 @@
+ 
+ use serde::{Deserialize, Serialize};
+ 
++use crate::model::ChatFilter;
++
+ #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(default)]
+ pub struct LayoutPreferences {
+     pub chat_list: ChatList,
++    pub categories: ChatCategories,
+ }
+ 
+ impl LayoutPreferences {
+@@ -16,6 +19,7 @@ impl LayoutPreferences {
+         let value = serde_json::Value::deserialize(deserializer)?;
+         let mut layout = serde_json::from_value::<Self>(value).unwrap_or_default();
+         layout.chat_list.normalize();
++        layout.categories.normalize();
+         Ok(layout)
+     }
+ }
+@@ -117,12 +121,129 @@ impl ChatList {
+     }
+ }
+ 
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum CategoryStyle {
++    Icons,
++    IconsAndText,
++    #[default]
++    #[serde(other)]
++    Text,
++}
++
++impl CategoryStyle {
++    pub const ALL: [Self; 3] = [Self::Text, Self::Icons, Self::IconsAndText];
++    pub const fn label(self) -> &'static str {
++        match self {
++            Self::Text => "Text",
++            Self::Icons => "Icons",
++            Self::IconsAndText => "Icons and text",
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++pub struct CategoryEntry {
++    pub filter: ChatFilter,
++    pub visible: bool,
++    pub unread: bool,
++}
++
++impl CategoryEntry {
++    fn default_for(filter: ChatFilter) -> Self {
++        Self {
++            filter,
++            visible: true,
++            unread: filter != ChatFilter::All,
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct ChatCategories {
++    pub visible: bool,
++    pub style: CategoryStyle,
++    pub collapsed_menu: bool,
++    pub entries: [CategoryEntry; 6],
++}
++
++impl Default for ChatCategories {
++    fn default() -> Self {
++        Self {
++            visible: true,
++            style: CategoryStyle::Text,
++            collapsed_menu: false,
++            entries: ChatFilter::EVERY.map(CategoryEntry::default_for),
++        }
++    }
++}
++
++impl ChatCategories {
++    fn normalize(&mut self) {
++        let old = self.entries;
++        let mut index = 0;
++        for entry in old
++            .into_iter()
++            .chain(ChatFilter::EVERY.map(CategoryEntry::default_for))
++        {
++            if !self.entries[..index]
++                .iter()
++                .any(|known| known.filter == entry.filter)
++            {
++                self.entries[index] = entry;
++                index += 1;
++            }
++        }
++    }
++
++    pub fn shown(self) -> bool {
++        self.visible && self.entries.iter().any(|entry| entry.visible)
++    }
++
++    pub fn effective(self, filter: ChatFilter) -> ChatFilter {
++        if self.visible
++            && self
++                .entries
++                .iter()
++                .any(|entry| entry.filter == filter && entry.visible)
++        {
++            filter
++        } else {
++            ChatFilter::All
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use crate::settings::Settings;
+ 
+     use super::*;
+ 
++    #[test]
++    fn patcher_category_order_and_filter_fallback_preserve_access() {
++        let mut settings = LayoutPreferences::default();
++        let categories = &mut settings.categories;
++        categories.entries.swap(0, 2);
++        categories.entries[0].visible = false;
++        assert_eq!(categories.entries[0].filter, ChatFilter::Private);
++        assert_eq!(categories.effective(ChatFilter::Private), ChatFilter::All);
++        assert_eq!(categories.effective(ChatFilter::Unread), ChatFilter::Unread);
++        categories.entries[5] = categories.entries[0];
++        categories.normalize();
++        assert_eq!(categories.entries[0].filter, ChatFilter::Private);
++        assert!(
++            categories
++                .entries
++                .iter()
++                .any(|entry| entry.filter == ChatFilter::Channels)
++        );
++        categories.visible = false;
++        assert!(!categories.shown());
++        assert_eq!(categories.effective(ChatFilter::Unread), ChatFilter::All);
++    }
++
+     #[test]
+     fn patcher_chat_list_preserves_stock_defaults_and_normalizes_saved_values() {
+         let clean: Settings = serde_json::from_str(r#"{"enter_sends":false}"#).unwrap();
+diff --git a/src/ui/chats.rs b/src/ui/chats.rs
+index cf65a90..464d573 100644
+--- a/src/ui/chats.rs
++++ b/src/ui/chats.rs
+@@ -740,28 +740,42 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
+     }
+     let palette = app.palette;
+     let locale = app.locale;
++    let categories = app.settings.layout.categories;
++    if !categories.shown() {
++        labels::chip_row(app, ui, &palette);
++        return;
++    }
+     ui.add_space(8.0);
+     let output = widgets::chip_scroll_row(ui, "chat-filters", |ui| {
+         ui.horizontal(|ui| {
+             ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
+-            for filter in ChatFilter::EVERY {
+-                let count = match filter {
+-                    ChatFilter::All => 0,
+-                    _ => app.unread_chats(filter),
++            for entry in categories.entries.into_iter().filter(|entry| entry.visible) {
++                let filter = entry.filter;
++                let count = if entry.unread {
++                    app.unread_chats(filter)
++                } else {
++                    0
+                 };
+                 let selected = !app.locked_folder_open()
+                     && !app.show_archived
+                     && app.label_filter.is_none()
+                     && app.chat_filter == filter;
+-                let chip = widgets::unread_chip(
+-                    ui,
+-                    app.locale,
+-                    &palette,
+-                    None,
+-                    filter.label(app.locale).as_ref(),
+-                    count,
+-                    selected,
+-                )
++                let label = filter.label(locale);
++                let chip = match categories.style {
++                    crate::settings::layout::CategoryStyle::Text => {
++                        widgets::unread_chip(ui, locale, &palette, None, &label, count, selected)
++                    }
++                    style => widgets::unread_icon_chip(
++                        ui,
++                        locale,
++                        &palette,
++                        filter_icon(filter),
++                        &label,
++                        style == crate::settings::layout::CategoryStyle::IconsAndText,
++                        count,
++                        selected,
++                    ),
++                }
+                 .tab_stop(match filter {
+                     ChatFilter::All => Stop::All,
+                     ChatFilter::Unread => Stop::Unread,
+@@ -824,6 +838,64 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
+     labels::chip_row(app, ui, &palette);
+ }
+ 
++pub(super) fn filter_icon(filter: ChatFilter) -> Icon {
++    match filter {
++        ChatFilter::All => Icon::MessageCircle,
++        ChatFilter::Unread => Icon::Inbox,
++        ChatFilter::Private => Icon::Contact,
++        ChatFilter::Favorites => Icon::Heart,
++        ChatFilter::Groups => Icon::Users,
++        ChatFilter::Channels => Icon::CircleDashed,
++    }
++}
++
++pub(super) fn collapsed_filter_menu(app: &mut App, ui: &mut egui::Ui) {
++    let label = crate::i18n::gettext(app.locale, "Chat filters");
++    let palette = app.palette;
++    ui.vertical_centered(|ui| {
++        let button = theme::icon_button(
++            ui,
++            Icon::ListChecks,
++            18.0,
++            palette.secondary,
++            palette.text,
++            &label,
++        )
++        .tab_stop(Stop::All);
++        fastframe_ui::Menu::new().show(&button, |ui| {
++            for entry in app
++                .settings
++                .layout
++                .categories
++                .entries
++                .into_iter()
++                .filter(|entry| entry.visible)
++            {
++                let filter = entry.filter;
++                let count = if entry.unread {
++                    app.unread_chats(filter)
++                } else {
++                    0
++                };
++                let label = filter.label(app.locale);
++                let spoken = if count > 0 {
++                    format!("{label} ({count})")
++                } else {
++                    label.into_owned()
++                };
++                if super::menu::item(ui, Some(filter_icon(filter)), &spoken) {
++                    let next = if app.chat_filter == filter {
++                        ChatFilter::All
++                    } else {
++                        filter
++                    };
++                    app.actions.push(Action::SetChatFilter(next));
++                }
++            }
++        });
++    });
++}
++
+ /// Stable id for a starred row, so its menu can be addressed by the demo,
+ /// by tests, and by the row that keeps it open.
+ pub(crate) fn list_row_id(chat: &str, id: &str) -> egui::Id {
+diff --git a/src/ui/rail.rs b/src/ui/rail.rs
+index e4eb570..77a6998 100644
+--- a/src/ui/rail.rs
++++ b/src/ui/rail.rs
+@@ -230,11 +230,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
+             Destination::Updates,
+             Destination::Communities,
+         ];
++        let categories = app.settings.layout.categories;
++        let filters = hidden
++            && categories.collapsed_menu
++            && categories.shown()
++            && app.page == Page::Chats
++            && !app.show_starred
++            && !app.show_all_unread
++            && app.search.trim().is_empty();
+         let minimum = top.len() as f32 * PLATE
+             + (top.len() - 1) as f32 * GAP
+             + foot
+             + if hidden {
+-                CELL + GAP + MIN_AVATARS
++                CELL + GAP + MIN_AVATARS + if filters { CELL } else { 0.0 }
+             } else {
+                 0.0
+             };
+@@ -266,6 +274,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
+                 // A cell of its own under the top buttons: nothing above it moves
+                 // when the list comes and goes.
+                 show_list_button(app, ui, &palette);
++                if filters {
++                    super::chats::collapsed_filter_menu(app, ui);
++                }
+                 ui.add_space(GAP / 2.0);
+                 let line = Rect::from_center_size(
+                     ui.cursor().min + vec2(width / 2.0, 0.0),
+diff --git a/src/ui/settings.rs b/src/ui/settings.rs
+index 2f5faed..3e9a8e0 100644
+--- a/src/ui/settings.rs
++++ b/src/ui/settings.rs
+@@ -566,6 +566,10 @@ fn sections(app: &App, only: Option<Category>) -> Vec<(Category, Section)> {
+             Category::Customization,
+             layout_settings::chat_list_section(app),
+         ));
++        sections.push((
++            Category::Customization,
++            layout_settings::categories_section(app),
++        ));
+     }
+     sections
+ }
+diff --git a/src/ui/settings/layout_settings.rs b/src/ui/settings/layout_settings.rs
+index 469a2f8..d6385ca 100644
+--- a/src/ui/settings/layout_settings.rs
++++ b/src/ui/settings/layout_settings.rs
+@@ -5,7 +5,7 @@ use crate::{
+     app::App,
+     model::Action,
+     settings::layout::{ChatList, ChatListMode},
+-    theme::{self, Palette},
++    theme::{self, Icon, Palette},
+ };
+ use egui::{CornerRadius, Rect, Sense, Vec2, pos2, vec2};
+ 
+@@ -201,3 +201,135 @@ fn paint_list_preview(
+         }
+     }
+ }
++
++pub(super) fn categories_section(app: &App) -> Section {
++    use crate::settings::layout::CategoryStyle;
++
++    let locale = app.locale;
++    let mut section = Section::new(translated(locale, "Chat Categories"));
++    section.row(translated(locale, "Show category bar"), "", |ui, app| {
++        if crate::ui::widgets::switch(ui, &mut app.settings.layout.categories.visible).changed() {
++            changed(app);
++        }
++    });
++    section.row(translated(locale, "Category labels"), "", |ui, app| {
++        let before = app.settings.layout.categories.style;
++        let selection = translated(app.locale, before.label()).shown;
++        let combo = egui::ComboBox::from_id_salt("chat-category-labels")
++            .selected_text(selection)
++            .show_ui(ui, |ui| {
++                for style in CategoryStyle::ALL {
++                    ui.selectable_value(
++                        &mut app.settings.layout.categories.style,
++                        style,
++                        translated(app.locale, style.label()).shown,
++                    );
++                }
++            });
++        theme::reveal_focus(&combo.response);
++        if before != app.settings.layout.categories.style {
++            changed(app);
++        }
++    });
++    section.row(
++        translated(locale, "Show filters in Avatars Only mode"),
++        "",
++        |ui, app| {
++            if crate::ui::widgets::switch(ui, &mut app.settings.layout.categories.collapsed_menu)
++                .changed()
++            {
++                changed(app);
++            }
++        },
++    );
++    section.block(
++        vec![
++            translated(locale, "Category order"),
++            translated(locale, "Unread counters"),
++        ],
++        |ui, app| {
++            let locale = app.locale;
++            let mut order = app.settings.layout.categories.entries;
++            let mut move_item = None;
++            for (index, entry) in order.iter_mut().enumerate() {
++                ui.push_id(entry.filter as u8, |ui| {
++                    ui.horizontal_wrapped(|ui| {
++                        ui.checkbox(&mut entry.visible, entry.filter.label(locale));
++                        ui.checkbox(
++                            &mut entry.unread,
++                            translated(locale, "Unread counter").shown,
++                        );
++                        if move_button(
++                            ui,
++                            &app.palette,
++                            Icon::ChevronUp,
++                            index > 0,
++                            "Move up",
++                            locale,
++                        ) {
++                            move_item = Some((index, index - 1));
++                        }
++                        if move_button(
++                            ui,
++                            &app.palette,
++                            Icon::ChevronDown,
++                            index < 5,
++                            "Move down",
++                            locale,
++                        ) {
++                            move_item = Some((index, index + 1));
++                        }
++                    });
++                });
++            }
++            if let Some((from, to)) = move_item {
++                order.swap(from, to);
++            }
++            if app.settings.layout.categories.entries != order {
++                app.settings.layout.categories.entries = order;
++                changed(app);
++            }
++        },
++    );
++    section.row(
++        translated(locale, "Reset chat categories"),
++        "",
++        |ui, app| {
++            if theme::soft_button(
++                ui,
++                &app.palette,
++                None,
++                &translated(app.locale, "Restore defaults").shown,
++                false,
++            )
++            .clicked()
++            {
++                app.settings.layout.categories = Default::default();
++                changed(app);
++            }
++        },
++    );
++    section
++}
++
++fn move_button(
++    ui: &mut egui::Ui,
++    palette: &Palette,
++    icon: Icon,
++    enabled: bool,
++    label: &'static str,
++    locale: crate::i18n::Locale,
++) -> bool {
++    ui.add_enabled_ui(enabled, |ui| {
++        theme::icon_button(
++            ui,
++            icon,
++            16.0,
++            palette.secondary,
++            palette.text,
++            &translated(locale, label).shown,
++        )
++        .clicked()
++    })
++    .inner
++}
+diff --git a/src/ui/widgets.rs b/src/ui/widgets.rs
+index ff8c0c7..2f3bb7d 100644
+--- a/src/ui/widgets.rs
++++ b/src/ui/widgets.rs
+@@ -1674,7 +1674,7 @@ pub fn filter_chip(
+     selected: bool,
+ ) -> egui::Response {
+     let enabled = ui.is_enabled();
+-    let chip = dotted_chip(ui, palette, None, label, count, selected);
++    let chip = dotted_chip(ui, palette, None, None, label, count, selected);
+     chip.widget_info(|| {
+         let label = if count > 0 {
+             format!("{label}, {count}")
+@@ -1698,7 +1698,7 @@ pub fn unread_chip(
+     selected: bool,
+ ) -> egui::Response {
+     let enabled = ui.is_enabled();
+-    let chip = dotted_chip(ui, palette, dot, label, count, selected);
++    let chip = dotted_chip(ui, palette, dot, None, label, count, selected);
+     chip.widget_info(|| {
+         egui::WidgetInfo::selected(
+             egui::Role::Button,
+@@ -1710,12 +1710,43 @@ pub fn unread_chip(
+     chip
+ }
+ 
+-/// The pill both chips above are drawn with, led by a coloured dot when a
+-/// filter has one. It only draws: each chip says what a screen reader reads.
++pub(super) fn unread_icon_chip(
++    ui: &mut Ui,
++    locale: crate::i18n::Locale,
++    palette: &Palette,
++    icon: Icon,
++    label: &str,
++    show_text: bool,
++    count: usize,
++    selected: bool,
++) -> egui::Response {
++    let chip = dotted_chip(
++        ui,
++        palette,
++        None,
++        Some(icon),
++        if show_text { label } else { "" },
++        count,
++        selected,
++    );
++    let enabled = ui.is_enabled();
++    chip.widget_info(|| {
++        egui::WidgetInfo::selected(
++            egui::Role::Button,
++            enabled,
++            selected,
++            unread_chats_label(locale, label, count),
++        )
++    });
++    chip.on_hover_text(label)
++}
++
++/// The pill both chips above are drawn with, led by a coloured dot or an icon.
+ fn dotted_chip(
+     ui: &mut Ui,
+     palette: &Palette,
+     dot: Option<Color32>,
++    icon: Option<Icon>,
+     label: &str,
+     count: usize,
+     selected: bool,
+@@ -1730,7 +1761,13 @@ fn dotted_chip(
+     let number =
+         (count > 0).then(|| painter.layout_no_wrap(count.to_string(), theme::regular(11.5), color));
+     let gap = 5.0;
+-    let dot_width = if dot.is_some() { 8.0 + gap } else { 0.0 };
++    let dot_width = if icon.is_some() {
++        14.0 + if label.is_empty() { 0.0 } else { gap }
++    } else if dot.is_some() {
++        8.0 + gap
++    } else {
++        0.0
++    };
+     let width =
+         dot_width + text.size().x + number.as_ref().map_or(0.0, |number| gap + number.size().x);
+     let (rect, response) = ui.allocate_exact_size(vec2(width + 18.0, 28.0), Sense::click());
+@@ -1764,6 +1801,13 @@ fn dotted_chip(
+             ui.painter()
+                 .circle_filled(pos2(rect.left() + 13.0, rect.center().y), 4.0, dot);
+         }
++        if let Some(icon) = icon {
++            let icon_rect = Rect::from_center_size(
++                pos2(rect.left() + 16.0, rect.center().y),
++                Vec2::splat(14.0),
++            );
++            theme::paint_icon(ui, icon, icon_rect, 14.0, color);
++        }
+         let mut pos = pos2(
+             rect.left() + 9.0 + dot_width,
+             rect.center().y - text.size().y / 2.0,
