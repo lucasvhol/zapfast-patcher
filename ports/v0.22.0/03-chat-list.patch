@@ -1,0 +1,999 @@
+diff --git a/src/app.rs b/src/app.rs
+index ad76b5e..ccf2b13 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1632,6 +1632,8 @@ impl App {
+                 _ => Palette::dark(),
+             });
+         let locale = crate::i18n::resolve(settings.interface_language);
++        let sidebar_visible =
++            settings.layout.chat_list.mode != crate::settings::layout::ChatListMode::AvatarsOnly;
+         // With a password set, ZapFast starts locked.
+         let app_lock = crate::app_lock::AppLock::new(settings.app_lock_hash.is_some());
+         let tray_lockable = settings.app_lock_hash.is_some();
+@@ -1793,7 +1795,7 @@ impl App {
+             group_name_edit: None,
+             group_description_edit: None,
+             new_contact_to_phone: true,
+-            sidebar_visible: true,
++            sidebar_visible,
+             #[cfg(any(test, feature = "demo"))]
+             open_list_menu: None,
+             label_name: String::new(),
+diff --git a/src/settings.rs b/src/settings.rs
+index fd55585..f3b2683 100644
+--- a/src/settings.rs
++++ b/src/settings.rs
+@@ -424,6 +424,8 @@ pub struct QuickReply {
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+ #[serde(default)]
+ pub struct Settings {
++    #[serde(default, deserialize_with = "layout::LayoutPreferences::deserialize")]
++    pub layout: layout::LayoutPreferences,
+     /// [`SETTINGS_VERSION`] when written; missing, and so 0, in older files.
+     #[serde(default)]
+     pub version: u32,
+@@ -581,6 +583,7 @@ pub struct Settings {
+ impl Default for Settings {
+     fn default() -> Self {
+         Self {
++            layout: layout::LayoutPreferences::default(),
+             version: SETTINGS_VERSION,
+             theme: ThemeChoice::System,
+             messages_theme: false,
+@@ -1642,3 +1645,5 @@ mod patcher_tests {
+         }
+     }
+ }
++
++pub mod layout;
+diff --git a/src/settings/layout.rs b/src/settings/layout.rs
+new file mode 100644
+index 0000000..a7613f1
+--- /dev/null
++++ b/src/settings/layout.rs
+@@ -0,0 +1,151 @@
++//! Application-wide layout preferences. Defaults match the stock layout.
++
++use serde::{Deserialize, Serialize};
++
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct LayoutPreferences {
++    pub chat_list: ChatList,
++}
++
++impl LayoutPreferences {
++    pub fn deserialize<'de, D>(deserializer: D) -> Result<Self, D::Error>
++    where
++        D: serde::Deserializer<'de>,
++    {
++        let value = serde_json::Value::deserialize(deserializer)?;
++        let mut layout = serde_json::from_value::<Self>(value).unwrap_or_default();
++        layout.chat_list.normalize();
++        Ok(layout)
++    }
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum ChatListMode {
++    Compact,
++    AvatarsOnly,
++    #[default]
++    #[serde(other)]
++    Expanded,
++}
++
++impl ChatListMode {
++    pub const ALL: [Self; 3] = [Self::Expanded, Self::Compact, Self::AvatarsOnly];
++
++    pub const fn label(self) -> &'static str {
++        match self {
++            Self::Expanded => "Expanded",
++            Self::Compact => "Compact",
++            Self::AvatarsOnly => "Avatars Only",
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct ChatList {
++    pub mode: ChatListMode,
++    pub avatar_size: Option<i32>,
++    pub density: i32,
++    pub previews: bool,
++    pub timestamps: bool,
++    pub unread_badges: bool,
++    pub muted_indicators: bool,
++    pub pinned_indicators: bool,
++}
++
++impl Default for ChatList {
++    fn default() -> Self {
++        Self {
++            mode: ChatListMode::Expanded,
++            avatar_size: None,
++            density: 100,
++            previews: true,
++            timestamps: true,
++            unread_badges: true,
++            muted_indicators: true,
++            pinned_indicators: true,
++        }
++    }
++}
++
++impl ChatList {
++    fn normalize(&mut self) {
++        self.avatar_size = self.avatar_size.map(|size| size.clamp(24, 56));
++        self.density = self.density.clamp(75, 125);
++    }
++
++    pub fn preview(self) -> bool {
++        self.previews && self.mode != ChatListMode::Compact
++    }
++
++    pub fn avatar(self, default: f32) -> f32 {
++        self.avatar_size
++            .map_or(default, |size| size.clamp(24, 56) as f32)
++    }
++
++    pub fn row_avatar(self) -> f32 {
++        self.avatar(if self.mode == ChatListMode::Compact {
++            36.0
++        } else {
++            48.0
++        })
++    }
++
++    pub fn row_height(self) -> f32 {
++        let base = if self.preview() {
++            crate::theme::ROW_HEIGHT
++        } else {
++            50.0
++        };
++        let minimum = if self.preview() { 58.0 } else { 34.0 };
++        (base * self.density.clamp(75, 125) as f32 / 100.0)
++            .round()
++            .max(minimum)
++            .max(self.row_avatar() + 8.0)
++    }
++
++    pub fn collapsed_avatar(self, width: f32) -> f32 {
++        self.avatar(36.0).min((width - 16.0).max(20.0))
++    }
++
++    pub fn collapsed_height(self, width: f32) -> f32 {
++        (52.0 * self.density.clamp(75, 125) as f32 / 100.0)
++            .round()
++            .max(self.collapsed_avatar(width) + 8.0)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::settings::Settings;
++
++    use super::*;
++
++    #[test]
++    fn patcher_chat_list_preserves_stock_defaults_and_normalizes_saved_values() {
++        let clean: Settings = serde_json::from_str(r#"{"enter_sends":false}"#).unwrap();
++        assert_eq!(clean.layout, LayoutPreferences::default());
++        assert!(!clean.enter_sends);
++        assert_eq!(
++            clean.layout.chat_list.row_height(),
++            crate::theme::ROW_HEIGHT
++        );
++        let file = serde_json::json!({
++            "enter_sends": false,
++            "layout": { "chat_list": { "mode": "compact", "density": -50, "avatar_size": 99 } }
++        });
++        let settings: Settings = serde_json::from_value(file).unwrap();
++        assert_eq!(settings.layout.chat_list.mode, ChatListMode::Compact);
++        assert_eq!(settings.layout.chat_list.density, 75);
++        assert_eq!(settings.layout.chat_list.avatar_size, Some(56));
++        assert!(!settings.layout.chat_list.preview());
++        let recovered: Settings = serde_json::from_str(
++            r#"{"enter_sends":false,"layout":{"chat_list":{"density":"invalid"}}}"#,
++        )
++        .unwrap();
++        assert_eq!(recovered.layout, LayoutPreferences::default());
++        assert!(!recovered.enter_sends);
++    }
++}
+diff --git a/src/ui/chats.rs b/src/ui/chats.rs
+index bbc411b..cf65a90 100644
+--- a/src/ui/chats.rs
++++ b/src/ui/chats.rs
+@@ -981,6 +981,7 @@ fn all_unread_row(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow) ->
+                 muted: row.muted,
+                 pinned: false,
+             },
++            crate::settings::layout::ChatList::default(),
+         );
+         // The account it came to, ringed in the row's own colour, where
+         // the chat list puts the disappearing-messages badge.
+@@ -1279,7 +1280,7 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
+     }
+     // Rows touch: one clickable surface from top to bottom, no gaps or rules.
+     ui.spacing_mut().item_spacing.y = 0.0;
+-    let row_height = theme::ROW_HEIGHT;
++    let row_height = app.settings.layout.chat_list.row_height();
+     let total = order.len();
+     let mut scroll_area = egui::ScrollArea::vertical()
+         .id_salt("chat-list")
+@@ -1866,8 +1867,9 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
+         .is_some_and(|selected| *selected == chat.id);
+     let now = crate::util::now();
+     let muted = chat.muted(now);
++    let style = app.settings.layout.chat_list;
+     let (rect, response) = ui.allocate_exact_size(
+-        vec2(ui.available_width(), theme::ROW_HEIGHT),
++        vec2(ui.available_width(), style.row_height()),
+         Sense::click(),
+     );
+     theme::reveal_focus(&response);
+@@ -1913,112 +1915,117 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
+                 muted,
+                 pinned: chat.pinned,
+             },
++            style,
+         );
+-        let mut x = left;
+-        let typing = app.typing_in(&chat.id);
+-        let preview = if !typing.is_empty() {
+-            let recording = typing[0].2 == ChatActivity::RecordingAudio;
+-            let who = if chat.is_group() && recording {
+-                crate::i18n::gettext(app.locale, "{name} is recording audio…")
+-                    .replace("{name}", typing[0].1.trim_start_matches('~'))
+-            } else if chat.is_group() {
+-                crate::i18n::gettext(app.locale, "{name} is typing…")
+-                    .replace("{name}", typing[0].1.trim_start_matches('~'))
+-            } else if recording {
+-                crate::i18n::gettext(app.locale, "recording audio…").into_owned()
+-            } else {
+-                crate::i18n::gettext(app.locale, "typing…").into_owned()
+-            };
+-            widgets::line(
+-                ui,
+-                &who,
+-                theme::medium(13.0),
+-                palette.accent,
+-                badge_right - x,
+-                1,
+-            )
+-        } else if let Some(draft) = app.draft_preview(&chat.id) {
+-            // Unsent text waits here as in WhatsApp, marked in the accent.
+-            let label = format!("{} ", crate::i18n::gettext(app.locale, "Draft:"));
+-            let label = widgets::line(
+-                ui,
+-                &label,
+-                theme::medium(13.0),
+-                palette.accent,
+-                (badge_right - x) * 0.5,
+-                1,
+-            );
+-            let width = label.size().x;
+-            label.paint(ui, pos2(x, line_y), palette.accent);
+-            x += width;
+-            widgets::line(
+-                ui,
+-                &draft,
+-                theme::regular(13.0),
+-                preview_color,
+-                (badge_right - x).max(0.0),
+-                1,
+-            )
+-        } else if let Some(last) = &chat.last {
+-            let mut prefix = String::new();
+-            if last.from_me {
+-                let tick_rect =
+-                    Rect::from_center_size(pos2(x + 8.0, line_y + 8.0), Vec2::splat(16.0));
+-                widgets::ticks(
++        if style.preview() {
++            let mut x = left;
++            let typing = app.typing_in(&chat.id);
++            let preview = if !typing.is_empty() {
++                let recording = typing[0].2 == ChatActivity::RecordingAudio;
++                let who = if chat.is_group() && recording {
++                    crate::i18n::gettext(app.locale, "{name} is recording audio…")
++                        .replace("{name}", typing[0].1.trim_start_matches('~'))
++                } else if chat.is_group() {
++                    crate::i18n::gettext(app.locale, "{name} is typing…")
++                        .replace("{name}", typing[0].1.trim_start_matches('~'))
++                } else if recording {
++                    crate::i18n::gettext(app.locale, "recording audio…").into_owned()
++                } else {
++                    crate::i18n::gettext(app.locale, "typing…").into_owned()
++                };
++                widgets::line(
+                     ui,
+-                    &palette,
+-                    tick_rect,
+-                    super::conversation::display_delivery(
+-                        last.status,
+-                        last.from_me,
+-                        chat.kind,
+-                        app.account_receipts_off,
+-                    ),
++                    &who,
++                    theme::medium(13.0),
++                    palette.accent,
++                    badge_right - x,
++                    1,
++                )
++            } else if let Some(draft) = app.draft_preview(&chat.id) {
++                // Unsent text waits here as in WhatsApp, marked in the accent.
++                let label = format!("{} ", crate::i18n::gettext(app.locale, "Draft:"));
++                let label = widgets::line(
++                    ui,
++                    &label,
++                    theme::medium(13.0),
++                    palette.accent,
++                    (badge_right - x) * 0.5,
++                    1,
+                 );
+-                x += 20.0;
+-            } else if chat.is_group() {
+-                let sender = app.display_name_or(&last.sender, last.sender_name.as_deref());
+-                let first = app.short_name(&last.sender, &sender);
+-                prefix = format!("{first}: ");
+-                let sender = widgets::line(
++                let width = label.size().x;
++                label.paint(ui, pos2(x, line_y), palette.accent);
++                x += width;
++                widgets::line(
+                     ui,
+-                    &prefix,
++                    &draft,
+                     theme::regular(13.0),
+                     preview_color,
+-                    (badge_right - x) * 0.5,
++                    (badge_right - x).max(0.0),
+                     1,
++                )
++            } else if let Some(last) = &chat.last {
++                let mut prefix = String::new();
++                if last.from_me {
++                    let tick_rect =
++                        Rect::from_center_size(pos2(x + 8.0, line_y + 8.0), Vec2::splat(16.0));
++                    widgets::ticks(
++                        ui,
++                        &palette,
++                        tick_rect,
++                        super::conversation::display_delivery(
++                            last.status,
++                            last.from_me,
++                            chat.kind,
++                            app.account_receipts_off,
++                        ),
++                    );
++                    x += 20.0;
++                } else if chat.is_group() {
++                    let sender = app.display_name_or(&last.sender, last.sender_name.as_deref());
++                    let first = app.short_name(&last.sender, &sender);
++                    prefix = format!("{first}: ");
++                    let sender = widgets::line(
++                        ui,
++                        &prefix,
++                        theme::regular(13.0),
++                        preview_color,
++                        (badge_right - x) * 0.5,
++                        1,
++                    );
++                    let width = sender.size().x;
++                    sender.paint(ui, pos2(x, line_y), preview_color);
++                    x += width;
++                }
++                // The row runs the message's lines together, as WhatsApp and
++                // Telegram do, so a short first line reads on to an ellipsis
++                // instead of looking like the whole message.
++                let text = crate::markup::plain(
++                    &app.resolve_mention_tokens(&last.full_in(app.locale)),
++                    &[],
+                 );
+-                let width = sender.size().x;
+-                sender.paint(ui, pos2(x, line_y), preview_color);
+-                x += width;
+-            }
+-            // The row runs the message's lines together, as WhatsApp and
+-            // Telegram do, so a short first line reads on to an ellipsis
+-            // instead of looking like the whole message.
+-            let text =
+-                crate::markup::plain(&app.resolve_mention_tokens(&last.full_in(app.locale)), &[]);
+-            let words = widgets::line(
+-                ui,
+-                &text.split_whitespace().collect::<Vec<_>>().join(" "),
+-                theme::regular(13.0),
+-                preview_color,
+-                (badge_right - x).max(0.0),
+-                1,
+-            );
+-            // Offer the whole message when the row cut it short or ran its
+-            // lines together.
+-            if words.galley.elided || last.full.trim_end() != last.summary {
+-                let area = Rect::from_min_max(
+-                    pos2(left, line_y - 4.0),
+-                    pos2(badge_right, line_y + words.size().y.max(16.0) + 4.0),
++                let words = widgets::line(
++                    ui,
++                    &text.split_whitespace().collect::<Vec<_>>().join(" "),
++                    theme::regular(13.0),
++                    preview_color,
++                    (badge_right - x).max(0.0),
++                    1,
+                 );
+-                full_preview = Some((area, prefix, last.full_in(app.locale).into_owned()));
+-            }
+-            words
+-        } else {
+-            widgets::line(ui, "", theme::regular(13.0), preview_color, 1.0, 1)
+-        };
+-        preview.paint(ui, pos2(x, line_y), preview_color);
++                // Offer the whole message when the row cut it short or ran its
++                // lines together.
++                if words.galley.elided || last.full.trim_end() != last.summary {
++                    let area = Rect::from_min_max(
++                        pos2(left, line_y - 4.0),
++                        pos2(badge_right, line_y + words.size().y.max(16.0) + 4.0),
++                    );
++                    full_preview = Some((area, prefix, last.full_in(app.locale).into_owned()));
++                }
++                words
++            } else {
++                widgets::line(ui, "", theme::regular(13.0), preview_color, 1.0, 1)
++            };
++            preview.paint(ui, pos2(x, line_y), preview_color);
++        }
+     }
+     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+     if let Some((area, prefix, full)) = full_preview {
+@@ -2083,19 +2090,25 @@ fn paint_row_head(
+     locale: crate::i18n::Locale,
+     rect: Rect,
+     head: &RowHead<'_>,
++    style: crate::settings::layout::ChatList,
+ ) -> RowLine {
+     if head.selected {
+         widgets::row_highlight(ui, palette, rect, palette.surface_active);
+     } else if head.hovered {
+         widgets::row_highlight(ui, palette, rect, palette.surface_hover);
+     }
+-    let avatar_rect = row_avatar(rect);
++    let avatar = style.row_avatar();
++    let inset = row_layout::AVATAR_CENTER - row_layout::AVATAR / 2.0;
++    let avatar_rect = Rect::from_center_size(
++        pos2(rect.left() + inset + avatar / 2.0, rect.center().y),
++        Vec2::splat(avatar),
++    );
+     widgets::paint_avatar(ui, palette, avatar_rect, head.title, head.id, head.picture);
+     if head.disappearing {
+         widgets::paint_disappearing_badge(ui, palette, avatar_rect);
+     }
+ 
+-    let left = rect.left() + row_layout::TEXT_LEFT;
++    let left = rect.left() + row_layout::TEXT_LEFT + avatar - row_layout::AVATAR;
+     let right = rect.right() - row_layout::RIGHT_INSET;
+     let unread = head.unread;
+     let muted = head.muted;
+@@ -2104,7 +2117,7 @@ fn paint_row_head(
+     } else {
+         palette.dim
+     };
+-    let stamp = if head.last_activity > 0 {
++    let stamp = if style.timestamps && head.last_activity > 0 {
+         crate::util::chat_stamp(locale, head.last_activity)
+     } else {
+         String::new()
+@@ -2112,7 +2125,12 @@ fn paint_row_head(
+     let stamp_galley =
+         ui.painter()
+             .layout_no_wrap(stamp, theme::regular(row_layout::STAMP_SIZE), stamp_color);
+-    let name_top = rect.top() + row_layout::NAME_TOP;
++    let preview = style.preview();
++    let name_top = if preview {
++        rect.center().y + row_layout::NAME_TOP - crate::theme::ROW_HEIGHT / 2.0
++    } else {
++        rect.center().y - 9.0
++    };
+     ui.painter().galley(
+         pos2(right - stamp_galley.size().x, name_top + 1.0),
+         stamp_galley.clone(),
+@@ -2123,37 +2141,20 @@ fn paint_row_head(
+     } else {
+         theme::medium(row_layout::NAME_SIZE)
+     };
+-    let mut name_right = right - stamp_galley.size().x - 8.0;
+-    // A community's chat says which community, or Announcements, on a small
+-    // badge at the name line's end, so the row keeps its height.
+-    if let Some((badge, color)) = head.community {
+-        let line_height = ui
+-            .painter()
+-            .layout_no_wrap("A".to_owned(), name_font.clone(), palette.text)
+-            .size()
+-            .y;
+-        // At most half the room, so the chat's own name stays readable.
+-        let width = super::communities::paint_card_badge(
+-            ui,
+-            palette,
+-            badge,
+-            color,
+-            (name_right - left) * 0.5,
+-            name_right,
+-            name_top + line_height / 2.0,
+-        );
+-        if width > 0.0 {
+-            name_right -= width + 6.0;
+-        }
+-    }
+-    let name_width = (name_right - left).max(0.0);
+-    let name = widgets::line(ui, head.title, name_font, palette.text, name_width, 1);
+-    name.paint(ui, pos2(left, name_top), palette.text);
+-
+     // Leave room for badges beside the latest-message preview.
+-    let mut badge_right = right;
+-    let line_y = rect.top() + row_layout::LINE_TOP;
+-    if unread {
++    let stamp_width = stamp_galley.size().x;
++    let mut badge_right = if preview || stamp_width == 0.0 {
++        right
++    } else {
++        right - stamp_width - 8.0
++    };
++    let line_y = if preview {
++        name_top + row_layout::LINE_TOP - row_layout::NAME_TOP
++    } else {
++        name_top
++    };
++
++    if unread && style.unread_badges {
+         let width = widgets::unread_indicator(
+             ui,
+             palette,
+@@ -2168,7 +2169,7 @@ fn paint_row_head(
+         let width = widgets::mention_badge(ui, palette, pos2(badge_right - 10.0, line_y + 8.0));
+         badge_right -= width + 6.0;
+     }
+-    if muted {
++    if muted && style.muted_indicators {
+         let icon_rect =
+             Rect::from_center_size(pos2(badge_right - 8.0, line_y + 8.0), Vec2::splat(15.0));
+         Icon::VolumeX
+@@ -2176,12 +2177,43 @@ fn paint_row_head(
+             .paint_at(ui, icon_rect);
+         badge_right -= 20.0;
+     }
+-    if head.pinned {
++    if head.pinned && style.pinned_indicators {
+         let icon_rect =
+             Rect::from_center_size(pos2(badge_right - 8.0, line_y + 8.0), Vec2::splat(14.0));
+         Icon::Pin.image(palette.dim, 14.0).paint_at(ui, icon_rect);
+         badge_right -= 20.0;
+     }
++    let mut name_right = if preview {
++        right - stamp_width - 8.0
++    } else {
++        badge_right - 8.0
++    };
++    // A community's chat says which community, or Announcements, on a small
++    // badge at the name line's end, so the row keeps its height.
++    if let Some((badge, color)) = head.community {
++        let line_height = ui
++            .painter()
++            .layout_no_wrap("A".to_owned(), name_font.clone(), palette.text)
++            .size()
++            .y;
++        // At most half the room, so the chat's own name stays readable.
++        let width = super::communities::paint_card_badge(
++            ui,
++            palette,
++            badge,
++            color,
++            (name_right - left) * 0.5,
++            name_right,
++            name_top + line_height / 2.0,
++        );
++        if width > 0.0 {
++            name_right -= width + 6.0;
++        }
++    }
++    let name_width = (name_right - left).max(0.0);
++    let name = widgets::line(ui, head.title, name_font, palette.text, name_width, 1);
++    name.paint(ui, pos2(left, name_top), palette.text);
++
+     let preview_color = if unread && !muted {
+         palette.secondary
+     } else {
+@@ -2279,6 +2311,7 @@ fn full_preview_tooltip(
+ /// Height of one avatar cell in the collapsed list.
+ const COMPACT_CELL: f32 = 52.0;
+ /// Avatar size inside a collapsed cell.
++#[cfg(test)]
+ const COMPACT_AVATAR: f32 = 36.0;
+ /// Height of the fade over the rail's avatars where they scroll on.
+ const COMPACT_FADE: f32 = 16.0;
+@@ -2312,6 +2345,11 @@ pub(super) fn compact_list(app: &mut App, ui: &mut egui::Ui) {
+         return;
+     }
+     let order = app.visible_chat_indices();
++    let cell = app
++        .settings
++        .layout
++        .chat_list
++        .collapsed_height(ui.available_width());
+     // Exactly the height the rail gives it: egui's least scrolled height
+     // would reach past the window's bottom in a short one.
+     let mut scroll_area = egui::ScrollArea::vertical()
+@@ -2322,7 +2360,7 @@ pub(super) fn compact_list(app: &mut App, ui: &mut egui::Ui) {
+     if let Some(offset) = widgets::take_scroll_offset(ui.ctx(), list_id) {
+         scroll_area = scroll_area.vertical_scroll_offset(offset.y);
+     }
+-    if to_top && near_top(ui, "chat-rail", COMPACT_CELL) {
++    if to_top && near_top(ui, "chat-rail", cell) {
+         scroll_area = scroll_area.vertical_scroll_offset(0.0);
+     }
+     if copy
+@@ -2364,7 +2402,7 @@ pub(super) fn compact_list(app: &mut App, ui: &mut egui::Ui) {
+             current,
+             ui.available_height(),
+             target_row,
+-            COMPACT_CELL,
++            cell,
+             ui.spacing().item_spacing.y,
+         );
+         scroll_area = scroll_area.vertical_scroll_offset(offset);
+@@ -2377,7 +2415,7 @@ pub(super) fn compact_list(app: &mut App, ui: &mut egui::Ui) {
+         app.scroll_route.take(pane)
+     };
+     // Only the avatars on screen are laid out, however many chats there are.
+-    let output = scroll_area.show_rows(ui, COMPACT_CELL, order.len(), |ui, range| {
++    let output = scroll_area.show_rows(ui, cell, order.len(), |ui, range| {
+         let mut focused = None;
+         if carried != 0.0 {
+             ui.scroll_with_delta_animation(
+@@ -2392,7 +2430,7 @@ pub(super) fn compact_list(app: &mut App, ui: &mut egui::Ui) {
+         for chat in &shown {
+             let response = ui
+                 .push_id(("chat", &chat.id), |ui| {
+-                    compact_row(app, ui, chat, column_shown)
++                    compact_row(app, ui, chat, column_shown, cell)
+                 })
+                 .inner;
+             if response.clicked() && !app.locked_folder_open() && !app.show_archived {
+@@ -2488,13 +2526,18 @@ fn compact_locked_id() -> egui::Id {
+ 
+ /// One avatar in the collapsed chat list: a click opens the chat, hovering
+ /// names it, and unread chats carry the same badge as a full row.
+-fn compact_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) -> egui::Response {
++fn compact_row(
++    app: &mut App,
++    ui: &mut egui::Ui,
++    chat: &Chat,
++    reveal: bool,
++    cell: f32,
++) -> egui::Response {
+     let palette = app.palette;
+     let locale = app.locale;
+     let title = app.chat_title(chat);
+     let selected = app.open_chat.as_deref() == Some(chat.id.as_str());
+-    let (rect, response) =
+-        ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_CELL), Sense::click());
++    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), cell), Sense::click());
+     // A short window leaves the rail's avatars little more than one row.
+     if reveal {
+         theme::reveal_focus_in(ui, &response);
+@@ -2510,12 +2553,19 @@ fn compact_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) -> e
+     if ui.is_rect_visible(rect) {
+         if response.hovered() {
+             ui.painter().rect_filled(
+-                Rect::from_center_size(rect.center(), Vec2::splat(COMPACT_CELL - 4.0)),
++                Rect::from_center_size(
++                    rect.center(),
++                    Vec2::splat((cell - 4.0).min(rect.width() - 4.0)),
++                ),
+                 egui::CornerRadius::same(theme::RADIUS),
+                 palette.surface_hover,
+             );
+         }
+-        let avatar_rect = Rect::from_center_size(rect.center(), Vec2::splat(COMPACT_AVATAR));
++        let style = app.settings.layout.chat_list;
++        let avatar_rect = Rect::from_center_size(
++            rect.center(),
++            Vec2::splat(style.collapsed_avatar(rect.width())),
++        );
+         let picture = app.avatar(&chat.id);
+         widgets::paint_avatar(
+             ui,
+@@ -2539,7 +2589,17 @@ fn compact_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) -> e
+                 palette.accent,
+             );
+         }
+-        if chat.looks_unread() {
++        if style.muted_indicators && chat.muted(crate::util::now()) {
++            let size = 12.0;
++            let icon = Rect::from_center_size(avatar_rect.left_top(), Vec2::splat(size));
++            Icon::VolumeX.image(palette.dim, size).paint_at(ui, icon);
++        }
++        if style.pinned_indicators && chat.pinned {
++            let size = 12.0;
++            let icon = Rect::from_center_size(avatar_rect.left_bottom(), Vec2::splat(size));
++            Icon::Pin.image(palette.dim, size).paint_at(ui, icon);
++        }
++        if style.unread_badges && chat.looks_unread() {
+             // Top right, clear of the disappearing-messages timer in the
+             // bottom right corner. A muted chat's badge is dimmed, as in the
+             // full row.
+@@ -2561,6 +2621,10 @@ fn compact_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) -> e
+     if response.clicked() {
+         app.actions.push(Action::OpenChat(chat.id.clone()));
+     }
++    fastframe_ui::Menu::new()
++        .id(response.id.with("popup"))
++        .min_width(MENU_MIN_WIDTH)
++        .show_context(&response, |menu| context_menu(app, menu, chat));
+     response
+ }
+ 
+diff --git a/src/ui/settings.rs b/src/ui/settings.rs
+index 1b3a9f3..2f5faed 100644
+--- a/src/ui/settings.rs
++++ b/src/ui/settings.rs
+@@ -14,6 +14,8 @@ use crate::wallpaper;
+ 
+ use super::widgets;
+ 
++mod layout_settings;
++
+ /// The settings search field, which Ctrl+F focuses on this page.
+ pub const SEARCH_ID: &str = "settings-search";
+ 
+@@ -224,6 +226,7 @@ enum Category {
+     Account,
+     About,
+     ExtraFeatures,
++    Customization,
+ }
+ 
+ impl Category {
+@@ -238,7 +241,7 @@ impl Category {
+         Self::Account,
+         Self::About,
+     ];
+-    const ENHANCEMENTS: [Self; 1] = [Self::ExtraFeatures];
++    const ENHANCEMENTS: [Self; 2] = [Self::ExtraFeatures, Self::Customization];
+ 
+     fn label(self, locale: Locale) -> Text {
+         match self {
+@@ -252,6 +255,7 @@ impl Category {
+             Self::Account => translated(locale, "Account"),
+             Self::About => translated(locale, "About"),
+             Self::ExtraFeatures => translated(locale, "Extra Features"),
++            Self::Customization => translated(locale, "Customization"),
+         }
+     }
+ }
+@@ -557,6 +561,12 @@ fn sections(app: &App, only: Option<Category>) -> Vec<(Category, Section)> {
+     if only.is_none_or(|current| current == Category::ExtraFeatures) {
+         sections.extend(extra_sections(app).map(|section| (Category::ExtraFeatures, section)));
+     }
++    if only.is_none_or(|current| current == Category::Customization) {
++        sections.push((
++            Category::Customization,
++            layout_settings::chat_list_section(app),
++        ));
++    }
+     sections
+ }
+ 
+diff --git a/src/ui/settings/layout_settings.rs b/src/ui/settings/layout_settings.rs
+new file mode 100644
+index 0000000..469a2f8
+--- /dev/null
++++ b/src/ui/settings/layout_settings.rs
+@@ -0,0 +1,203 @@
++//! Settings controls for the layout preferences.
++
++use super::{Section, Text, translated};
++use crate::{
++    app::App,
++    model::Action,
++    settings::layout::{ChatList, ChatListMode},
++    theme::{self, Palette},
++};
++use egui::{CornerRadius, Rect, Sense, Vec2, pos2, vec2};
++
++fn changed(app: &mut App) {
++    app.actions.push(Action::SettingsChanged);
++}
++
++fn set_chat_list(app: &mut App, preferences: ChatList) {
++    app.sidebar_visible = preferences.mode != ChatListMode::AvatarsOnly;
++    app.settings.layout.chat_list = preferences;
++    changed(app);
++}
++
++pub(super) fn chat_list_section(app: &App) -> Section {
++    let locale = app.locale;
++    let mut section = Section::new(translated(locale, "Chat List"));
++    section.block(vec![translated(locale, "Display mode")], |ui, app| {
++        theme::text(
++            ui,
++            translated(app.locale, "Display mode").shown,
++            theme::semibold(14.0),
++            app.palette.text,
++        );
++        ui.horizontal_wrapped(|ui| {
++            for mode in ChatListMode::ALL {
++                let selected = app.settings.layout.chat_list.mode == mode;
++                ui.vertical(|ui| {
++                    ui.set_width(126.0);
++                    let label = translated(app.locale, mode.label()).shown;
++                    let clicked =
++                        theme::soft_button(ui, &app.palette, None, &label, selected).clicked();
++                    let (rect, response) =
++                        ui.allocate_exact_size(vec2(126.0, 66.0), Sense::click());
++                    response.widget_info(|| {
++                        egui::WidgetInfo::selected(
++                            egui::Role::Button,
++                            ui.is_enabled(),
++                            selected,
++                            label.as_ref(),
++                        )
++                    });
++                    theme::reveal_focus(&response);
++                    paint_list_preview(ui, rect, &app.palette, mode, selected);
++                    if clicked || response.clicked() {
++                        set_chat_list(
++                            app,
++                            ChatList {
++                                mode,
++                                ..app.settings.layout.chat_list
++                            },
++                        );
++                    }
++                });
++            }
++        });
++        ui.add_space(10.0);
++    });
++    section.row(
++        translated(locale, "Avatar size"),
++        Text::default(),
++        |ui, app| {
++            let default = if app.settings.layout.chat_list.mode == ChatListMode::Expanded {
++                48
++            } else {
++                36
++            };
++            let mut size = app.settings.layout.chat_list.avatar_size.unwrap_or(default);
++            if ui
++                .add(egui::Slider::new(&mut size, 24..=56).suffix(" pt"))
++                .changed()
++            {
++                app.settings.layout.chat_list.avatar_size = (size != default).then_some(size);
++                changed(app);
++            }
++        },
++    );
++    section.row(
++        translated(locale, "Chat row density"),
++        Text::default(),
++        |ui, app| {
++            if ui
++                .add(
++                    egui::Slider::new(&mut app.settings.layout.chat_list.density, 75..=125)
++                        .step_by(5.0)
++                        .suffix("%"),
++                )
++                .changed()
++            {
++                changed(app);
++            }
++        },
++    );
++    for (label, field) in [
++        (
++            "Message previews",
++            (|list: &mut ChatList| &mut list.previews) as fn(&mut ChatList) -> &mut bool,
++        ),
++        ("Timestamps", |list| &mut list.timestamps),
++        ("Unread badges", |list| &mut list.unread_badges),
++        ("Muted conversation indicators", |list| {
++            &mut list.muted_indicators
++        }),
++        ("Pinned conversation indicators", |list| {
++            &mut list.pinned_indicators
++        }),
++    ] {
++        section.row(translated(locale, label), "", move |ui, app| {
++            let value = field(&mut app.settings.layout.chat_list);
++            let response = crate::ui::widgets::switch(ui, value);
++            theme::reveal_focus(&response);
++            response.widget_info(|| {
++                egui::WidgetInfo::selected(
++                    egui::Role::CheckBox,
++                    ui.is_enabled(),
++                    *value,
++                    translated(app.locale, label).shown.as_ref(),
++                )
++            });
++            if response.changed() {
++                changed(app);
++            }
++        });
++    }
++    section.row(translated(locale, "Reset chat list"), "", |ui, app| {
++        if theme::soft_button(
++            ui,
++            &app.palette,
++            None,
++            &translated(app.locale, "Restore defaults").shown,
++            false,
++        )
++        .clicked()
++        {
++            set_chat_list(app, ChatList::default());
++        }
++    });
++    section
++}
++
++fn paint_list_preview(
++    ui: &egui::Ui,
++    rect: Rect,
++    palette: &Palette,
++    mode: ChatListMode,
++    selected: bool,
++) {
++    let painter = ui.painter();
++    let fill = if selected {
++        palette.surface_active
++    } else {
++        palette.surface
++    };
++    painter.rect_filled(rect, CornerRadius::same(8), fill);
++    let count = if mode == ChatListMode::Expanded { 2 } else { 3 };
++    let step = rect.height() / count as f32;
++    let avatars_only = mode == ChatListMode::AvatarsOnly;
++    for index in 0..count {
++        let at = pos2(
++            if avatars_only {
++                rect.center().x
++            } else {
++                rect.left() + 17.0
++            },
++            rect.top() + (index as f32 + 0.5) * step,
++        );
++        painter.circle_filled(
++            at,
++            6.0,
++            if index == 0 {
++                palette.accent
++            } else {
++                palette.secondary
++            },
++        );
++        if !avatars_only {
++            let top = if mode == ChatListMode::Expanded {
++                at.y - 4.0
++            } else {
++                at.y
++            };
++            painter.rect_filled(
++                Rect::from_center_size(pos2(at.x + 39.0, top), Vec2::new(45.0, 3.0)),
++                2.0,
++                palette.secondary,
++            );
++        }
++        if mode == ChatListMode::Expanded {
++            painter.rect_filled(
++                Rect::from_center_size(pos2(at.x + 48.0, at.y + 5.0), Vec2::new(63.0, 2.0)),
++                1.0,
++                palette.dim,
++            );
++        }
++    }
++}
