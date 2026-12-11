@@ -127,3 +127,6 @@ if (Get-ChildItem -LiteralPath $installation -Force | Where-Object {
     throw 'Patcher left a staging file or lock.'
 }
 Write-Host 'Verified detection, apply, reapply, restore, and rejection on an isolated official copy.'
+# The expected rejections above leave a nonzero $LASTEXITCODE, which GitHub's
+# pwsh step wrapper would otherwise report as the step's exit code.
+$global:LASTEXITCODE = 0
