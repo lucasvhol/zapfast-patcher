@@ -1,0 +1,822 @@
+diff --git a/src/demo.rs b/src/demo.rs
+index 24f7b34..1b7ae6f 100644
+--- a/src/demo.rs
++++ b/src/demo.rs
+@@ -27920,7 +27920,7 @@ mod bubble_detail_tests {
+         for width in [1400.0, 1800.0] {
+             frames(&mut app, &ctx, egui::vec2(width, 900.0));
+             let drawn = column(&ctx);
+-            assert!((drawn.span() - 640.0).abs() < 0.5, "{drawn:?}");
++            assert!((drawn.span() - 900.0).abs() < 0.5, "{drawn:?}");
+             columns.push(drawn);
+         }
+         let moved = columns[1].center() - columns[0].center();
+@@ -27930,7 +27930,7 @@ mod bubble_detail_tests {
+         );
+         // A narrow page keeps the usual margins instead.
+         frames(&mut app, &ctx, egui::vec2(900.0, 900.0));
+-        assert!(column(&ctx).span() < 640.0, "{:?}", column(&ctx));
++        assert!(column(&ctx).span() < 900.0, "{:?}", column(&ctx));
+     }
+ 
+     /// The background history row's title fits on its line in every
+diff --git a/src/ui/settings.rs b/src/ui/settings.rs
+index 351ed27..1b3a9f3 100644
+--- a/src/ui/settings.rs
++++ b/src/ui/settings.rs
+@@ -211,101 +211,245 @@ impl Section {
+     }
+ }
+ 
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
++enum Category {
++    #[default]
++    Appearance,
++    Chats,
++    Notifications,
++    Privacy,
++    ScreenPrivacy,
++    System,
++    Storage,
++    Account,
++    About,
++    ExtraFeatures,
++}
++
++impl Category {
++    const NATIVE: [Self; 9] = [
++        Self::Appearance,
++        Self::Chats,
++        Self::Notifications,
++        Self::Privacy,
++        Self::ScreenPrivacy,
++        Self::System,
++        Self::Storage,
++        Self::Account,
++        Self::About,
++    ];
++    const ENHANCEMENTS: [Self; 1] = [Self::ExtraFeatures];
++
++    fn label(self, locale: Locale) -> Text {
++        match self {
++            Self::Appearance => translated(locale, "Appearance"),
++            Self::Chats => translated(locale, "Chats"),
++            Self::Notifications => translated(locale, "Notifications"),
++            Self::Privacy => translated(locale, "Privacy"),
++            Self::ScreenPrivacy => translated(locale, "Screen Privacy"),
++            Self::System => translated(locale, "System"),
++            Self::Storage => translated(locale, "Storage"),
++            Self::Account => translated(locale, "Account"),
++            Self::About => translated(locale, "About"),
++            Self::ExtraFeatures => translated(locale, "Extra Features"),
++        }
++    }
++}
++
++const COLUMN_WIDTH: f32 = 900.0;
++const SIDE_MARGIN: f32 = 20.0;
++const TOP_MARGIN: f32 = 24.0;
++const TITLE_MIN_CONTENT: f32 = 220.0;
++const NAV_WIDTH: f32 = 184.0;
++const NAV_GAP: f32 = 24.0;
++const TWO_COLUMNS: f32 = 680.0;
++
++fn category_id() -> egui::Id {
++    egui::Id::unique("settings-category")
++}
++
++fn select_category(app: &mut App, ui: &egui::Ui, selected: &mut Category, category: Category) {
++    *selected = category;
++    ui.data_mut(|data| data.insert_temp(category_id(), category));
++    if !app.settings_search.is_empty() {
++        app.actions.push(Action::SearchSettings(String::new()));
++    }
++}
++
+ pub fn show(app: &mut App, ui: &mut egui::Ui) {
+     super::banner(app, ui);
+     let palette = app.palette;
+     let locale = app.locale;
+-    // The caption buttons ZapFast draws, beside the column's title row when
+-    // it reaches the top-right corner, or above it when the window is narrow.
+-    // Measured where the row stands unscrolled, so scrolling moves it away.
+-    let page = ui.max_rect();
+-    let column_width = (page.width() - 2.0 * SIDE_MARGIN).clamp(0.0, COLUMN_WIDTH);
++    let page = ui.available_rect_before_wrap();
++    let width = (page.width() - SIDE_MARGIN * 2.0).clamp(0.0, COLUMN_WIDTH);
++    let column = Rect::from_min_size(
++        pos2(page.center().x - width / 2.0, page.top() + TOP_MARGIN),
++        vec2(width, (page.height() - TOP_MARGIN).max(0.0)),
++    );
+     let room = super::caption_room(
+         ui.ctx(),
+-        Rect::from_min_size(
+-            pos2(
+-                page.center().x - column_width / 2.0,
+-                page.top() + TOP_MARGIN,
+-            ),
+-            vec2(column_width, 32.0),
+-        ),
++        Rect::from_min_size(column.min, vec2(width, 32.0)),
+         TITLE_MIN_CONTENT,
+     );
+-    egui::ScrollArea::vertical()
+-        .id_salt("settings")
+-        .auto_shrink([false, false])
+-        .show(ui, |ui| {
+-            // The column keeps a readable width and sits in the middle of a
+-            // wide window instead of leaving the space on its right empty.
+-            let full = ui.available_width();
+-            let width = (full - 2.0 * SIDE_MARGIN).clamp(0.0, COLUMN_WIDTH);
+-            let column = Rect::from_min_size(
+-                ui.cursor().min + vec2((full - width) / 2.0, TOP_MARGIN),
+-                vec2(width, ui.available_height()),
+-            );
+-            ui.ctx()
+-                .data_mut(|data| data.insert_temp(column_id(), column.x_range()));
+-            ui.scope_builder(
+-                egui::UiBuilder::new()
+-                    .max_rect(column)
+-                    .layout(Layout::top_down(Align::Min)),
+-                |ui| {
+-                    ui.set_width(width);
+-                    ui.add_space(room.top);
+-                    ui.horizontal(|ui| {
+-                        ui.add_space(room.left);
+-                        if theme::icon_button(
+-                            ui,
+-                            Icon::ArrowLeft,
+-                            20.0,
+-                            palette.secondary,
+-                            palette.text,
+-                            crate::i18n::gettext(app.locale, "Back (Esc)").as_ref(),
+-                        )
+-                        .clicked()
+-                        {
+-                            app.actions.push(Action::Open(Page::Chats));
+-                        }
++    ui.data_mut(|data| data.insert_temp(column_id(), column.x_range()));
++    let mut selected = ui
++        .data(|data| data.get_temp::<Category>(category_id()))
++        .unwrap_or_default();
++    ui.scope_builder(
++        egui::UiBuilder::new()
++            .max_rect(column)
++            .layout(Layout::top_down(Align::Min)),
++        |ui| {
++            ui.set_width(width);
++            ui.add_space(room.top);
++            ui.horizontal(|ui| {
++                ui.add_space(room.left);
++                if theme::icon_button(
++                    ui,
++                    Icon::ArrowLeft,
++                    20.0,
++                    palette.secondary,
++                    palette.text,
++                    crate::i18n::gettext(locale, "Back (Esc)").as_ref(),
++                )
++                .clicked()
++                {
++                    app.actions.push(Action::Open(Page::Chats));
++                }
++                theme::text(
++                    ui,
++                    crate::i18n::gettext(locale, "Settings"),
++                    theme::bold(24.0),
++                    palette.text,
++                );
++            });
++            ui.add_space(12.0);
++            if width >= TWO_COLUMNS {
++                let height = ui.available_height().max(0.0);
++                ui.horizontal_top(|ui| {
++                    ui.spacing_mut().item_spacing.x = NAV_GAP;
++                    ui.allocate_ui_with_layout(
++                        vec2(NAV_WIDTH, height),
++                        Layout::top_down(Align::Min),
++                        |ui| {
++                            ui.set_width(NAV_WIDTH);
++                            search(app, ui);
++                            egui::ScrollArea::vertical()
++                                .id_salt("settings-navigation")
++                                .max_height(ui.available_height())
++                                .show(ui, |ui| {
++                                    category_buttons(app, ui, &mut selected, &Category::NATIVE);
++                                    ui.add_space(12.0);
++                                    theme::text(
++                                        ui,
++                                        translated(locale, "Enhancements").shown,
++                                        theme::semibold(12.0),
++                                        palette.secondary,
++                                    );
++                                    category_buttons(
++                                        app,
++                                        ui,
++                                        &mut selected,
++                                        &Category::ENHANCEMENTS,
++                                    );
++                                });
++                        },
++                    );
++                    let content_width = width - NAV_WIDTH - NAV_GAP;
++                    ui.allocate_ui_with_layout(
++                        vec2(content_width, height),
++                        Layout::top_down(Align::Min),
++                        |ui| {
++                            ui.set_width(content_width);
++                            category_content(app, ui, selected);
++                        },
++                    );
++                });
++            } else {
++                search(app, ui);
++                let select = egui::ComboBox::from_id_salt("settings-category-menu")
++                    .width(ui.available_width().min(260.0))
++                    .selected_text(selected.label(locale).shown)
++                    .show_ui(ui, |ui| {
++                        category_buttons(app, ui, &mut selected, &Category::NATIVE);
++                        ui.separator();
+                         theme::text(
+                             ui,
+-                            crate::i18n::gettext(locale, "Settings"),
+-                            theme::bold(24.0),
+-                            palette.text,
+-                        );
+-                    });
+-                    ui.add_space(14.0);
+-                    search(app, ui);
+-                    ui.add_space(6.0);
+-                    let filter = Filter::new(&app.settings_search);
+-                    let mut found = false;
+-                    for section in sections(app) {
+-                        found |= section.show(ui, app, &filter);
+-                    }
+-                    if !found {
+-                        ui.add_space(24.0);
+-                        theme::paragraph(
+-                            ui,
+-                            crate::i18n::gettext(locale, "No settings match “{query}”.")
+-                                .replace("{query}", app.settings_search.trim()),
+-                            theme::regular(14.0),
++                            translated(locale, "Enhancements").shown,
++                            theme::semibold(12.0),
+                             palette.secondary,
+                         );
+-                    }
+-                },
+-            );
+-            ui.add_space(TOP_MARGIN);
++                        category_buttons(app, ui, &mut selected, &Category::ENHANCEMENTS);
++                    });
++                theme::reveal_focus(&select.response);
++                category_content(app, ui, selected);
++            }
++        },
++    );
++}
++
++fn category_buttons(
++    app: &mut App,
++    ui: &mut egui::Ui,
++    selected: &mut Category,
++    categories: &[Category],
++) {
++    for &category in categories {
++        let label = category.label(app.locale).shown;
++        let highlighted = app.settings_search.is_empty() && *selected == category;
++        let response = ui.add(
++            egui::Button::selectable(highlighted, label.clone())
++                .min_size(vec2(ui.available_width(), 28.0)),
++        );
++        theme::reveal_focus(&response);
++        response.widget_info(|| {
++            egui::WidgetInfo::selected(
++                egui::Role::Button,
++                ui.is_enabled(),
++                highlighted,
++                label.as_ref(),
++            )
+         });
++        if response.clicked() {
++            select_category(app, ui, selected, category);
++            if ui
++                .stack()
++                .kind()
++                .is_some_and(|kind| matches!(kind, egui::UiKind::Popup | egui::UiKind::Menu))
++            {
++                ui.close();
++            }
++        }
++    }
+ }
+ 
+-/// Widest the settings column grows.
+-const COLUMN_WIDTH: f32 = 640.0;
+-/// Least space beside the settings column.
+-const SIDE_MARGIN: f32 = 32.0;
+-/// Space above and below the settings column.
+-const TOP_MARGIN: f32 = 24.0;
+-/// What the title row needs beside the caption buttons ZapFast draws: Back
+-/// and the title.
+-const TITLE_MIN_CONTENT: f32 = 220.0;
++fn category_content(app: &mut App, ui: &mut egui::Ui, selected: Category) {
++    let filter = Filter::new(&app.settings_search);
++    let only = filter.is_empty().then_some(selected);
++    egui::ScrollArea::vertical()
++        .id_salt(("settings-content", only))
++        .auto_shrink([false, false])
++        .show(ui, |ui| {
++            let all = Filter::new("");
++            let mut found = false;
++            for (category, section) in sections(app, only) {
++                let matching_category = filter.finds(&category.label(app.locale))
++                    || (Category::ENHANCEMENTS.contains(&category)
++                        && filter.finds(&translated(app.locale, "Enhancements")));
++                found |= section.show(ui, app, if matching_category { &all } else { &filter });
++            }
++            if !found {
++                ui.add_space(24.0);
++                theme::paragraph(
++                    ui,
++                    crate::i18n::gettext(app.locale, "No settings match \"{query}\".")
++                        .replace("{query}", app.settings_search.trim()),
++                    theme::regular(14.0),
++                    app.palette.secondary,
++                );
++            }
++        });
++}
+ 
+ /// Where the settings column was laid out, for layout tests.
+ pub fn column_id() -> egui::Id {
+@@ -371,10 +515,54 @@ fn theme_status(locale: Locale, status: fastframe_theme::Status) -> Text {
+ }
+ 
+ /// Every settings section, in page order, with the rows this setup offers.
+-fn sections(app: &App) -> Vec<Section> {
++fn sections(app: &App, only: Option<Category>) -> Vec<(Category, Section)> {
++    let mut sections = Vec::new();
++
++    if only.is_none_or(|current| current == Category::Appearance) {
++        sections.push((Category::Appearance, appearance_section(app)));
++    }
++
++    if only.is_none_or(|current| current == Category::Chats) {
++        sections.push((Category::Chats, chats_section(app)));
++    }
++
++    if only.is_none_or(|current| current == Category::Notifications) {
++        sections.push((Category::Notifications, notifications_section(app)));
++    }
++
++    if only.is_none_or(|current| current == Category::Privacy) {
++        sections.push((Category::Privacy, privacy_section(app)));
++    }
++
++    if only.is_none_or(|current| current == Category::ScreenPrivacy) {
++        sections.push((Category::ScreenPrivacy, screen_section(app)));
++    }
++
++    if only.is_none_or(|current| current == Category::System) {
++        sections.push((Category::System, system_section(app)));
++    }
++
++    if only.is_none_or(|current| current == Category::Storage) {
++        sections.push((Category::Storage, files_section(app)));
++    }
++
++    if only.is_none_or(|current| current == Category::Account) {
++        sections.push((Category::Account, account_section_section(app)));
++    }
++
++    if only.is_none_or(|current| current == Category::About) {
++        sections.push((Category::About, about_section_section(app)));
++    }
++
++    if only.is_none_or(|current| current == Category::ExtraFeatures) {
++        sections.extend(extra_sections(app).map(|section| (Category::ExtraFeatures, section)));
++    }
++    sections
++}
++
++fn appearance_section(app: &App) -> Section {
+     let locale = app.locale;
+     let palette = app.palette;
+-
+     let mut appearance = Section::new(translated(locale, "Appearance"));
+     let status = app
+         .custom_themes
+@@ -448,71 +636,6 @@ fn sections(app: &App) -> Vec<Section> {
+             }
+         },
+     );
+-    appearance.row(
+-        translated(locale, "Message text size"),
+-        translated(locale, "Changes the size of text inside message bubbles."),
+-        |ui, app| {
+-            let mut percent = (app.settings.message_font_scale * 100.0).round();
+-            let label = crate::i18n::gettext(app.locale, "Message text size");
+-            if ui
+-                .add(
+-                    egui::Slider::new(&mut percent, 80.0..=150.0)
+-                        .step_by(5.0)
+-                        .suffix("%"),
+-                )
+-                .on_hover_text(label.as_ref())
+-                .changed()
+-            {
+-                app.settings.message_font_scale = percent / 100.0;
+-                for conversation in app.conversations.values_mut() {
+-                    conversation.rows.clear();
+-                }
+-                app.actions.push(Action::SettingsChanged);
+-            }
+-        },
+-    );
+-    appearance.row(
+-        translated(locale, "Bubble corner radius"),
+-        translated(
+-            locale,
+-            "Adjusts WhatsApp-style bubbles. A value of 10 restores the default.",
+-        ),
+-        |ui, app| {
+-            let mut radius = app
+-                .settings
+-                .message_corner_radius
+-                .unwrap_or(widgets::BUBBLE_RADIUS);
+-            let label = crate::i18n::gettext(app.locale, "Bubble corner radius");
+-            if ui
+-                .add(egui::Slider::new(&mut radius, 2..=24).suffix(" pt"))
+-                .on_hover_text(label.as_ref())
+-                .changed()
+-            {
+-                app.settings.message_corner_radius =
+-                    (radius != widgets::BUBBLE_RADIUS).then_some(radius);
+-                app.actions.push(Action::SettingsChanged);
+-            }
+-        },
+-    );
+-    appearance.row(translated(locale, "Monospace messages"), "", |ui, app| {
+-        let response = widgets::switch(ui, &mut app.settings.monospace_messages);
+-        theme::reveal_focus(&response);
+-        let label = crate::i18n::gettext(app.locale, "Monospace messages");
+-        response.widget_info(|| {
+-            egui::WidgetInfo::selected(
+-                egui::Role::CheckBox,
+-                ui.is_enabled(),
+-                app.settings.monospace_messages,
+-                label.as_ref(),
+-            )
+-        });
+-        if response.changed() {
+-            for conversation in app.conversations.values_mut() {
+-                conversation.rows.clear();
+-            }
+-            app.actions.push(Action::SettingsChanged);
+-        }
+-    });
+     appearance.row(translated(locale, "Language"), "", language_picker);
+     // macOS keeps its own traffic lights over ZapFast's headers.
+     if cfg!(any(windows, target_os = "linux")) {
+@@ -525,13 +648,12 @@ fn sections(app: &App) -> Vec<Section> {
+             custom_titlebar_switch,
+         );
+     }
++    appearance
++}
+ 
++fn chats_section(app: &App) -> Section {
++    let locale = app.locale;
+     let mut chats = Section::new(translated(locale, "Chats"));
+-    chats.toggle(
+-        translated(locale, "Hide call buttons"),
+-        translated(locale, "Move call shortcuts into the chat header menu."),
+-        |settings| &mut settings.hide_chat_call_buttons,
+-    );
+     chats.toggle(
+         translated(locale, "Enter sends"),
+         keyed(translated(locale, "When off, Ctrl+Enter sends.")),
+@@ -585,43 +707,11 @@ fn sections(app: &App) -> Vec<Section> {
+             }
+         },
+     );
+-    chats.row(
+-        translated(locale, "Locked chats code"),
+-        translated(
+-            locale,
+-            "Opens the Locked tab on this computer. It hides chats, it does not encrypt them.",
+-        ),
+-        move |ui, app| {
+-            // The buffer lives in egui memory: the hash is the only
+-            // stored form, so there is nothing to read it back from.
+-            let code_id = egui::Id::unique("settings-chat-lock-code");
+-            let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
+-            let response = ui.add(
+-                egui::TextEdit::singleline(&mut code)
+-                    .font(theme::regular(13.0))
+-                    .text_color(palette.text)
+-                    .desired_width(220.0)
+-                    .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
+-                    .password(true),
+-            );
+-            if response.changed() {
+-                let trimmed = code.trim().to_owned();
+-                app.actions.push(Action::SetChatLockCode(Some(trimmed)));
+-            }
+-            if app.settings.chat_lock_code_hash.is_some()
+-                && ui
+-                    .small_button(crate::i18n::gettext(app.locale, "Clear"))
+-                    .clicked()
+-            {
+-                code.clear();
+-                app.actions.push(Action::SetChatLockCode(None));
+-            }
+-            ui.data_mut(|data| data.insert_temp(code_id, code));
+-        },
+-    );
+-
+-    chats.block(vec![translated(locale, "Quick replies")], quick_replies);
++    chats
++}
+ 
++fn notifications_section(app: &App) -> Section {
++    let locale = app.locale;
+     let mut notifications = Section::new(translated(locale, "Notifications"));
+     notifications.account_toggle(
+         translated(locale, "Desktop notifications"),
+@@ -679,7 +769,12 @@ fn sections(app: &App) -> Vec<Section> {
+         let (title, description) = sound_text(locale, true);
+         notifications.row(title, description, |ui, app| sound_control(ui, app, true));
+     }
++    notifications
++}
+ 
++fn privacy_section(app: &App) -> Section {
++    let locale = app.locale;
++    let palette = app.palette;
+     let mut privacy = Section::new(translated(locale, "Privacy"));
+     let receipts_note = if app.account_receipts_off {
+         translated(locale, "Off for your account, so only groups get them.")
+@@ -696,7 +791,6 @@ fn sections(app: &App) -> Vec<Section> {
+         "",
+         |settings| &mut settings.send_typing,
+     );
+-    app_lock_rows(app, &mut privacy);
+     privacy.row(
+         translated(locale, "Blocked contacts"),
+         "",
+@@ -772,7 +866,54 @@ fn sections(app: &App) -> Vec<Section> {
+             ui.add_enabled_ui(editable, |ui| privacy_control(ui, app, kind));
+         });
+     }
++    privacy
++}
++
++fn screen_section(app: &App) -> Section {
++    let locale = app.locale;
++    let palette = app.palette;
++    let mut screen = Section::new(translated(locale, "Screen Privacy"));
++    app_lock_rows(app, &mut screen);
++    screen.row(
++        translated(locale, "Locked chats code"),
++        translated(
++            locale,
++            "Opens the Locked tab on this computer. It hides chats, it does not encrypt them.",
++        ),
++        move |ui, app| {
++            // The buffer lives in egui memory: the hash is the only
++            // stored form, so there is nothing to read it back from.
++            let code_id = egui::Id::unique("settings-chat-lock-code");
++            let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
++            let response = ui.add(
++                egui::TextEdit::singleline(&mut code)
++                    .font(theme::regular(13.0))
++                    .text_color(palette.text)
++                    .desired_width(220.0)
++                    .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
++                    .password(true),
++            );
++            if response.changed() {
++                let trimmed = code.trim().to_owned();
++                app.actions.push(Action::SetChatLockCode(Some(trimmed)));
++            }
++            if app.settings.chat_lock_code_hash.is_some()
++                && ui
++                    .small_button(crate::i18n::gettext(app.locale, "Clear"))
++                    .clicked()
++            {
++                code.clear();
++                app.actions.push(Action::SetChatLockCode(None));
++            }
++            ui.data_mut(|data| data.insert_temp(code_id, code));
++        },
++    );
++    screen
++}
+ 
++fn system_section(app: &App) -> Section {
++    let locale = app.locale;
++    let palette = app.palette;
+     let mut system = Section::new(translated(locale, "System"));
+     // A closed Mac app stays in the Dock, which brings its window back, so
+     // on macOS the same setting decides only the menu-bar item.
+@@ -897,24 +1038,13 @@ fn sections(app: &App) -> Vec<Section> {
+             }
+         },
+     );
++    system
++}
+ 
+-    let mut account_section = Section::new(translated(locale, "Account"));
+-    account_section.block(
+-        vec![
+-            translated(locale, "Your name"),
+-            Text {
+-                shown: crate::i18n::pgettext(locale, "profile", "About"),
+-                source: "About".into(),
+-            },
+-            translated(locale, "Change profile picture"),
+-            translated(locale, "Unlink this computer"),
+-            translated(locale, "Add account"),
+-            translated(locale, "Remove this account"),
+-        ],
+-        |ui, app| account(app, ui),
+-    );
+-
+-    let mut files = Section::new(translated(locale, "Files"));
++fn files_section(app: &App) -> Section {
++    let locale = app.locale;
++    let palette = app.palette;
++    let mut files = Section::new(translated(locale, "Storage"));
+     // The account on screen: each number keeps its own archive and media.
+     let state = app.account().dirs.state.clone();
+     let open_folder = crate::i18n::gettext(locale, "Open folder");
+@@ -1001,7 +1131,31 @@ fn sections(app: &App) -> Vec<Section> {
+             }
+         },
+     );
++    files
++}
++
++fn account_section_section(app: &App) -> Section {
++    let locale = app.locale;
++    let mut account_section = Section::new(translated(locale, "Account"));
++    account_section.block(
++        vec![
++            translated(locale, "Your name"),
++            Text {
++                shown: crate::i18n::pgettext(locale, "profile", "About"),
++                source: "About".into(),
++            },
++            translated(locale, "Change profile picture"),
++            translated(locale, "Unlink this computer"),
++            translated(locale, "Add account"),
++            translated(locale, "Remove this account"),
++        ],
++        |ui, app| account(app, ui),
++    );
++    account_section
++}
+ 
++fn about_section_section(app: &App) -> Section {
++    let locale = app.locale;
+     let mut about_section = Section::new(translated(locale, "About"));
+     about_section.block(
+         vec![
+@@ -1011,21 +1165,115 @@ fn sections(app: &App) -> Vec<Section> {
+         ],
+         |ui, app| about(app, ui),
+     );
++    about_section
++}
+ 
+-    vec![
+-        appearance,
+-        chats,
+-        notifications,
+-        privacy,
+-        system,
+-        account_section,
+-        files,
+-        about_section,
+-    ]
++fn extra_sections(app: &App) -> [Section; 4] {
++    let locale = app.locale;
++    let mut messaging = Section::new(translated(locale, "Messaging"));
++    messaging.block(vec![translated(locale, "Quick replies")], quick_replies);
++    let mut conversation = Section::new(translated(locale, "Conversation appearance"));
++    conversation.row(
++        translated(locale, "Message text size"),
++        translated(locale, "Changes the size of text inside message bubbles."),
++        |ui, app| {
++            let mut percent = (app.settings.message_font_scale * 100.0).round();
++            let label = crate::i18n::gettext(app.locale, "Message text size");
++            if ui
++                .add(
++                    egui::Slider::new(&mut percent, 80.0..=150.0)
++                        .step_by(5.0)
++                        .suffix("%"),
++                )
++                .on_hover_text(label.as_ref())
++                .changed()
++            {
++                app.settings.message_font_scale = percent / 100.0;
++                for conversation in app.conversations.values_mut() {
++                    conversation.rows.clear();
++                }
++                app.actions.push(Action::SettingsChanged);
++            }
++        },
++    );
++    conversation.row(
++        translated(locale, "Bubble corner radius"),
++        translated(
++            locale,
++            "Adjusts WhatsApp-style bubbles. A value of 10 restores the default.",
++        ),
++        |ui, app| {
++            let mut radius = app
++                .settings
++                .message_corner_radius
++                .unwrap_or(widgets::BUBBLE_RADIUS);
++            let label = crate::i18n::gettext(app.locale, "Bubble corner radius");
++            if ui
++                .add(egui::Slider::new(&mut radius, 2..=24).suffix(" pt"))
++                .on_hover_text(label.as_ref())
++                .changed()
++            {
++                app.settings.message_corner_radius =
++                    (radius != widgets::BUBBLE_RADIUS).then_some(radius);
++                app.actions.push(Action::SettingsChanged);
++            }
++        },
++    );
++    conversation.row(translated(locale, "Monospace messages"), "", |ui, app| {
++        let response = widgets::switch(ui, &mut app.settings.monospace_messages);
++        theme::reveal_focus(&response);
++        let label = crate::i18n::gettext(app.locale, "Monospace messages");
++        response.widget_info(|| {
++            egui::WidgetInfo::selected(
++                egui::Role::CheckBox,
++                ui.is_enabled(),
++                app.settings.monospace_messages,
++                label.as_ref(),
++            )
++        });
++        if response.changed() {
++            for conversation in app.conversations.values_mut() {
++                conversation.rows.clear();
++            }
++            app.actions.push(Action::SettingsChanged);
++        }
++    });
++
++    let mut controls = Section::new(translated(locale, "Conversation controls"));
++    controls.toggle(
++        translated(locale, "Hide call buttons"),
++        translated(locale, "Move call shortcuts into the chat header menu."),
++        |settings| &mut settings.hide_chat_call_buttons,
++    );
++
++    let mut media = Section::new(translated(locale, "Media"));
++    media.row(
++        translated(locale, "Voice playback speed"),
++        translated(
++            locale,
++            "Choose the default speed. Individual chats can use their own speed.",
++        ),
++        |ui, app| {
++            let label = crate::audio::speed_label(app.settings.voice_speed);
++            let combo = egui::ComboBox::from_id_salt("default-voice-speed")
++                .selected_text(label)
++                .width(90.0)
++                .show_ui(ui, |ui| {
++                    for speed in crate::audio::SPEEDS {
++                        let label = crate::audio::speed_label(speed);
++                        if theme_option(ui, &app.palette, &label, speed == app.settings.voice_speed)
++                        {
++                            app.actions.push(Action::SetVoiceSpeed(speed));
++                            ui.close();
++                        }
++                    }
++                });
++            theme::reveal_focus(&combo.response);
++        },
++    );
++    [messaging, conversation, controls, media]
+ }
+ 
+-/// The app lock: a password, how long ZapFast may go unused, and the form
+-/// that sets, changes, or removes the password.
+ fn quick_replies(ui: &mut egui::Ui, app: &mut App) {
+     let locale = app.locale;
+     let palette = app.palette;
+@@ -1088,6 +1336,7 @@ fn quick_replies(ui: &mut egui::Ui, app: &mut App) {
+     }
+ }
+ 
++/// The app lock password, inactivity time, and editing form.
+ fn app_lock_rows(app: &App, privacy: &mut Section) {
+     use crate::app_lock::FormMode;
+     let locale = app.locale;
